@@ -1,0 +1,10 @@
+# These files run inside Linux containers — CRLF would break shebangs and shell
+# scripts. Force LF regardless of the host OS.
+* text=auto eol=lf
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.tif binary
+*.tiff binary
+*.svs binary

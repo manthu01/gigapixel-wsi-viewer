@@ -1,0 +1,62 @@
+:root {
+  color-scheme: dark;
+  font-family: ui-sans-serif, system-ui, "Inter Tight", sans-serif;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  background: #0b0d0f;
+  color: #d7dbe0;
+}
+
+.shell {
+  max-width: 640px;
+  margin: 12vh auto;
+  padding: 0 24px;
+}
+
+h1 {
+  font-weight: 600;
+  letter-spacing: -0.02em;
+}
+
+.sub {
+  color: #8b929b;
+}
+
+.checks {
+  border-collapse: collapse;
+  width: 100%;
+  font-family: ui-monospace, "SF Mono", Menlo, monospace;
+  font-size: 13px;
+}
+
+.checks td {
+  border-bottom: 1px solid #2a2f36;
+  padding: 8px 12px;
+}
+
+.checks td:first-child {
+  color: #8b929b;
+  width: 120px;
+}
+
+.good {
+  color: #34d399;
+}
+
+.bad {
+  color: #f87171;
+}
+
+.err {
+  color: #f87171;
+  background: #16191d;
+  padding: 12px;
+  border-radius: 6px;
+  white-space: pre-wrap;
+}

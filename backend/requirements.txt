@@ -1,0 +1,26 @@
+# Pinned. Bump deliberately, not incidentally.
+
+Django==5.1.5
+djangorestframework==3.15.2
+django-cors-headers==4.6.0
+
+# Async ingestion
+celery==5.4.0
+redis==5.2.1
+
+# Realtime (ingestion progress) — wired up in Phase 4, installed now so the
+# image is stable across phases.
+channels==4.2.0
+channels-redis==4.2.1
+daphne==4.1.2
+
+# Image processing. pyvips needs libvips (installed in the Dockerfile);
+# openslide-python needs libopenslide0.
+pyvips==2.2.3
+openslide-python==1.4.1
+
+# Database
+psycopg[binary]==3.2.3
+
+# Config
+django-environ==0.11.2
