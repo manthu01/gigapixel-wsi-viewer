@@ -17,6 +17,7 @@ from ..storage import get_storage
 from . import pyramid
 from .backends import get_backend
 from .probe import probe
+from .thumbnail import generate_thumbnail
 from .verify import verify_pyramid
 
 ProgressFn = Callable[[float], None]
@@ -102,6 +103,8 @@ def ingest_source(
         report = verify_pyramid(result.dzi_path, result.files_dir)
         if not report.ok:
             raise PyramidIncomplete(report)
+
+        generate_thumbnail(str(src), out_dir / "thumbnail.jpg")
 
         seconds = time.monotonic() - started
         rss = peak_rss_mb()

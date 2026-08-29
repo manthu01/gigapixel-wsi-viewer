@@ -1,7 +1,33 @@
-from django.urls import path
+from django.urls import include, path
+from rest_framework.routers import DefaultRouter
 
 from . import views
 
+router = DefaultRouter()
+router.register("slides", views.SlideViewSet, basename="slide")
+
 urlpatterns = [
     path("health/", views.health, name="health"),
+    # Binary endpoints — listed before the router so the tile/thumbnail/dzi
+    # paths are matched ahead of the generic slides/<pk>/ detail route.
+    path("slides/<uuid:slide_id>/slide.dzi", views.slide_dzi, name="slide-dzi"),
+    path(
+        "slides/<uuid:slide_id>/thumbnail.jpg",
+        views.thumbnail,
+        name="slide-thumbnail",
+    ),
+    # Canonical tile URL (SPEC.md 5.2).
+    path(
+        "slides/<uuid:slide_id>/tiles/<int:level>/<int:col>_<int:row>.jpg",
+        views.tile,
+        name="slide-tile",
+    ),
+    # DZI _files alias, so OpenSeadragon pointed straight at slide.dzi resolves
+    # tiles without a custom tile source.
+    path(
+        "slides/<uuid:slide_id>/slide_files/<int:level>/<int:col>_<int:row>.jpg",
+        views.tile,
+        name="slide-tile-dzi",
+    ),
+    path("", include(router.urls)),
 ]

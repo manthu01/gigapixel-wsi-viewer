@@ -15,7 +15,7 @@ decisions, and how to run it.
 |---|---|---|
 | 0 | Scaffolding — Docker Compose, health check, Vite dev server | ✅ done |
 | 1 | Offline ingestion (`manage.py ingest`) | ✅ done |
-| 2 | Tile server (naive) + OpenSeadragon check | ⬜ |
+| 2 | Tile server (naive) + OpenSeadragon check | ✅ done |
 | 3 | Custom canvas viewer | ⬜ |
 | 4 | Async ingestion + WebSocket progress | ⬜ |
 | 5 | Annotations | ⬜ |
@@ -67,11 +67,35 @@ pyramid to disk, `verify_pyramid` confirms every tile the geometry predicts
 exists (and a sample decode to the predicted dimensions), and peak RSS stays
 flat and well under 1 GiB regardless of input size.
 
-Run the geometry tests with:
+Run the tests with:
 
 ```bash
 docker compose exec web python manage.py test core.tests
 ```
+
+### Viewing a slide (Phase 2)
+
+Open http://localhost:8080 and click a slide. It opens in **OpenSeadragon** —
+the reference viewer, pointed straight at our `slide.dzi`. This proves the
+pyramid and the tile server are correct before the custom canvas viewer
+(Phase 3) is written, so a later viewer bug is known to be in the viewer.
+
+API surface (SPEC.md 5.2):
+
+| Endpoint | Purpose |
+|---|---|
+| `GET /api/slides/` | list, paginated |
+| `GET /api/slides/{id}/` | metadata + pyramid descriptor (one call bootstraps the viewer) |
+| `DELETE /api/slides/{id}/` | drop row + pyramid from disk |
+| `GET /api/slides/{id}/slide.dzi` | Deep Zoom descriptor |
+| `GET /api/slides/{id}/tiles/{level}/{col}_{row}.jpg` | a tile (canonical URL) |
+| `GET /api/slides/{id}/thumbnail.jpg?max=512` | thumbnail, resized down on request |
+
+**Phase 2 is done when** OpenSeadragon can pan and zoom a gigapixel slide from
+full-slide overview to full resolution, served entirely by our endpoints.
+Verified end to end against the 1.5 gigapixel fixture: OSD resolves tiles from
+level 8 (overview) through level 16 (full res), all `200`; missing tiles return
+a fast empty `404`.
 
 ### Services
 
@@ -81,8 +105,8 @@ docker compose exec web python manage.py test core.tests
 | `web` | 8000 | Django + DRF (dev server). |
 | `worker` | — | Celery worker, queues `default` + `ingest`. |
 | `frontend` | 5173 | Vite dev server. |
-| `postgres` | 5432 | Database. |
-| `redis` | 6379 | Celery broker + Django cache + Channels layer. |
+| `postgres` | 5433 → 5432 | Database. Non-standard host port to avoid colliding with a local Postgres. |
+| `redis` | 6380 → 6379 | Celery broker + Django cache + Channels layer. Non-standard host port. |
 | `minio` | 9000 / 9001 | S3-compatible object storage (used when `STORAGE_BACKEND=s3`). |
 
 ---
@@ -175,3 +199,36 @@ an additive change; it is a follow-up, not a Phase 1 blocker.
 **Why:** SPEC §4.4/§9 — sequential access is what keeps memory flat regardless
 of input size; if RSS grows with the image, something upstream is forcing a full
 decode. Printing it makes the regression visible instead of an OOM weeks later.
+
+### D9 — Naive tile server first, on purpose
+
+**Decided:** the Phase 2 tile view opens the file and returns `FileResponse`
+with one DB round-trip per request. Immutable `Cache-Control` and a fast empty
+`404`, but no Redis metadata cache and no `X-Accel-Redirect` yet.
+**Alternatives:** build the nginx-offload path now.
+**Why:** SPEC.md 5.3 lays out a three-step progression (naive -> cached metadata
+-> nginx `X-Accel-Redirect`) and asks for all three to be *benchmarked* in
+Phase 6. The naive version is the baseline that makes those numbers mean
+something. Optimising now would throw away the comparison.
+
+### D10 — OpenSeadragon as a Phase 2 reference, then deleted
+
+**Decided:** the frontend loads slides into OpenSeadragon, pointed at our
+`slide.dzi` (served with a `slide_files/` tile alias so no custom tile source is
+needed).
+**Alternatives:** start the custom canvas viewer straight away.
+**Why:** SPEC.md phase 2 — proving the pyramid and server against a known-good
+implementation first means that when the custom viewer (Phase 3) misbehaves, the
+bug is known to be in the viewer, not the data. The OSD page goes away at the
+end of Phase 3.
+
+### D11 — Thumbnail generated once at ingest, resized on request
+
+**Decided:** a 1024px thumbnail is written next to the pyramid during ingest
+(libvips `thumbnail`, shrink-on-load); the API serves it directly, or resizes it
+down and caches the result in Redis when `?max` is smaller.
+**Alternatives:** generate per request from the source; serve a pyramid level.
+**Why:** the source may be gigapixels and live on slow storage; doing the
+shrink-on-load read once at ingest keeps the endpoint cheap. `size="down"` is
+deliberately not passed to libvips `thumbnail` — on a pyramidal TIFF it makes
+libvips pick a tiny pyramid page; an explicit no-enlarge clamp is used instead.
