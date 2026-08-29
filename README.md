@@ -14,7 +14,7 @@ decisions, and how to run it.
 | Phase | What | State |
 |---|---|---|
 | 0 | Scaffolding — Docker Compose, health check, Vite dev server | ✅ done |
-| 1 | Offline ingestion (`manage.py ingest`) | ⬜ |
+| 1 | Offline ingestion (`manage.py ingest`) | ✅ done |
 | 2 | Tile server (naive) + OpenSeadragon check | ⬜ |
 | 3 | Custom canvas viewer | ⬜ |
 | 4 | Async ingestion + WebSocket progress | ⬜ |
@@ -24,7 +24,7 @@ decisions, and how to run it.
 
 ---
 
-## Running it (Phase 0)
+## Running it
 
 Prerequisites: Docker Desktop.
 
@@ -46,6 +46,32 @@ Then:
 container reports healthy, `GET /api/health/` returns `{"status": "ok", ...}`
 with `database`, `redis`, `libvips`, and `openslide` all `ok`, and the app page
 renders that same table.
+
+### Ingesting a slide (Phase 1)
+
+```bash
+# Synthetic ~1.5 gigapixel fixture (no download needed), then ingest it:
+docker compose exec web python manage.py make_fixture --out /data/slides/fixture.tif
+docker compose exec web python manage.py ingest /data/slides/fixture.tif --name CMU-1-synthetic
+
+# Or a real WSI you've copied into the slide volume:
+docker compose exec web python manage.py ingest /data/slides/CMU-1.svs
+```
+
+`make_fixture` defaults to 60000×40000; pass `--width/--height` to change it. The
+pyramid lands in `/data/slides/<slide-id>/` (`slide.dzi` + `slide_files/`), and
+the `Slide` row records dimensions, mpp, tile count, ingest time and peak RSS.
+
+**Phase 1 is done when** `ingest` on a ≥1 gigapixel input writes the full tile
+pyramid to disk, `verify_pyramid` confirms every tile the geometry predicts
+exists (and a sample decode to the predicted dimensions), and peak RSS stays
+flat and well under 1 GiB regardless of input size.
+
+Run the geometry tests with:
+
+```bash
+docker compose exec web python manage.py test core.tests
+```
 
 ### Services
 
@@ -107,3 +133,45 @@ volume (`slide_data` at `/data/slides`), mounted into `web`, `worker`, and
 **Why:** the filesystem path keeps `X-Accel-Redirect` + `sendfile` on the table
 for Phase 6 and makes local debugging a matter of `ls`. The S3 path proves the
 design survives object storage. Both sit behind one interface.
+
+### D5 — DZI level convention everywhere; convert only at the probe boundary
+
+**Decided:** every stored dimension and every level number uses the DZI
+convention — level 0 is a single pixel, `max_level = ceil(log2(max(W, H)))` is
+full resolution.
+**Alternatives:** OpenSlide's convention (level 0 = full res, levels shrink);
+carrying both and converting per call site.
+**Why:** SPEC §4.2. OpenSlide inverts this, and mixing the two produces a viewer
+that works perfectly except zoom is backwards. `core/ingest/probe.py` is the one
+place the conventions meet: it reads OpenSlide level 0 and hands its dimensions
+up as full-res `width`/`height`; nothing above it sees the OpenSlide numbering.
+
+### D6 — Pyramid geometry is hand-written, not a library call
+
+**Decided:** `core/ingest/pyramid.py` implements the level/tile/overlap math from
+SPEC §4.3 as pure functions with a property-tested suite (`core/tests/`).
+**Alternatives:** read the grid back out of libvips' `.dzi` and trust it.
+**Why:** the geometry is reused by the completeness check now and the viewer's
+visible-tile-set and progressive-fallback code later, and it is exactly the part
+the project is meant to demonstrate understanding of. libvips still generates the
+tiles; `verify_pyramid` cross-checks libvips' output against this math on every
+ingest, so a disagreement surfaces immediately.
+
+### D7 — `dzsave` backend now, hand-written backend behind the same interface later
+
+**Decided:** `PyramidBackend` interface with one implementation
+(`VipsDzsaveBackend`) selected per-slide via `Slide.backend`.
+**Alternatives:** call `dzsave` directly with no seam.
+**Why:** SPEC §4.5 wants a second backend that reads the source in strips,
+downsamples by 2, and writes tiles by hand — to have something concrete to say
+about where libvips spends its time. The interface is in place so that lands as
+an additive change; it is a follow-up, not a Phase 1 blocker.
+
+### D8 — `access="sequential"` and peak-RSS reporting on every ingest
+
+**Decided:** the dzsave backend opens the source with `access="sequential"`, and
+`ingest` prints peak RSS (`ru_maxrss`) and warns if it crosses 1 GiB.
+**Alternatives:** default random-access open; trust that memory is fine.
+**Why:** SPEC §4.4/§9 — sequential access is what keeps memory flat regardless
+of input size; if RSS grows with the image, something upstream is forcing a full
+decode. Printing it makes the regression visible instead of an OOM weeks later.
