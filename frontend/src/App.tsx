@@ -1,24 +1,50 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { SlideList } from "./SlideList";
-import { OsdViewer } from "./OsdViewer";
-import type { Slide } from "./api";
+import { SlideViewer } from "./viewer/SlideViewer";
+import { getSlide, type Slide } from "./api";
+
+function slideIdFromHash(): string | null {
+  return new URLSearchParams(window.location.hash.replace(/^#/, "")).get("slide");
+}
 
 export function App() {
   const [open, setOpen] = useState<Slide | null>(null);
 
+  // Restore the open slide on a hard refresh (SPEC.md success criterion 5). The
+  // viewport (x/y/z) is restored by SlideViewer from the same hash.
+  useEffect(() => {
+    const id = slideIdFromHash();
+    if (id && !open) {
+      getSlide(id)
+        .then(setOpen)
+        .catch(() => {
+          history.replaceState(null, "", window.location.pathname);
+        });
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const openSlide = (s: Slide) => {
+    history.replaceState(null, "", `#slide=${s.id}`);
+    setOpen(s);
+  };
+
+  const closeSlide = () => {
+    history.replaceState(null, "", window.location.pathname);
+    setOpen(null);
+  };
+
   if (open) {
-    return <OsdViewer slide={open} onBack={() => setOpen(null)} />;
+    return <SlideViewer slide={open} onBack={closeSlide} />;
   }
 
   return (
     <main className="shell">
       <h1>WSI Viewer</h1>
       <p className="sub">
-        Phase 2 — tile server. Click a slide to open it in OpenSeadragon (the
-        reference viewer, used to prove the pyramid and server before the custom
-        canvas viewer in Phase 3).
+        Phase 3 — custom canvas viewer. Click a slide to open it.
       </p>
-      <SlideList onOpen={setOpen} />
+      <SlideList onOpen={openSlide} />
     </main>
   );
 }

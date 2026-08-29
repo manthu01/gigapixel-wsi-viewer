@@ -124,35 +124,42 @@ h1 {
   color: #f87171;
 }
 
-/* --- viewer --- */
+/* --- viewer: the image is the product (SPEC.md 7) --- */
 .viewer {
   position: fixed;
   inset: 0;
   background: #000;
+  overflow: hidden;
+  --chrome-bg: rgba(11, 13, 15, 0.78);
 }
 
-/* OpenSeadragon forces the host element to position:relative and does not
-   stretch it — the host must carry explicit dimensions itself. */
-.osd-host {
-  width: 100%;
-  height: 100%;
-}
-
-.hud {
+.tile-canvas,
+.overlay-canvas {
   position: absolute;
+  inset: 0;
+  display: block;
+}
+
+.overlay-canvas {
+  outline: none;
+}
+
+.viewer-topbar {
+  position: absolute;
+  top: 12px;
   left: 12px;
-  bottom: 12px;
   display: flex;
   align-items: center;
   gap: 14px;
-  padding: 8px 12px;
-  background: rgba(11, 13, 15, 0.82);
+  padding: 7px 12px;
+  background: var(--chrome-bg);
   border: 1px solid var(--border);
   border-radius: 8px;
-  backdrop-filter: blur(6px);
+  backdrop-filter: blur(8px);
+  z-index: 2;
 }
 
-.hud button {
+.viewer-topbar button {
   background: transparent;
   border: 1px solid var(--border);
   color: var(--text);
@@ -162,7 +169,7 @@ h1 {
   font-size: 12px;
 }
 
-.hud button:hover {
+.viewer-topbar button:hover {
   border-color: var(--accent);
 }
 
@@ -171,9 +178,157 @@ h1 {
   font-size: 13px;
 }
 
-.hud-tag {
-  color: var(--accent);
+/* --- pyramid inspector: the one loud thing (SPEC.md 7) --- */
+.viewer-corner {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  z-index: 2;
+}
+
+.pyramid-inspector {
+  width: 210px;
+  background: var(--chrome-bg);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  backdrop-filter: blur(8px);
+  padding: 8px 10px;
   font-size: 11px;
-  text-transform: uppercase;
-  letter-spacing: 0.08em;
+}
+
+.pi-head,
+.pi-foot {
+  display: flex;
+  justify-content: space-between;
+  color: var(--dim);
+  letter-spacing: 0.06em;
+}
+
+.pi-head {
+  margin-bottom: 6px;
+}
+
+.pi-foot {
+  margin-top: 6px;
+  gap: 6px;
+  font-size: 10px;
+}
+
+.pi-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.pi-row {
+  display: grid;
+  grid-template-columns: 18px 1fr 46px;
+  align-items: center;
+  gap: 6px;
+  opacity: 0.55;
+}
+
+.pi-row.pi-active {
+  opacity: 1;
+}
+
+.pi-active .pi-level {
+  color: var(--accent);
+}
+
+.pi-level {
+  text-align: right;
+  color: var(--dim);
+}
+
+.pi-track {
+  position: relative;
+  height: 8px;
+  background: #05070a;
+  border: 1px solid var(--border);
+  border-radius: 2px;
+  overflow: hidden;
+}
+
+.pi-fill {
+  position: absolute;
+  inset: 0 auto 0 0;
+  background: #3a4a55;
+}
+
+.pi-active .pi-fill {
+  background: var(--accent);
+}
+
+.pi-inflight {
+  position: absolute;
+  inset: 0 auto 0 0;
+  background: repeating-linear-gradient(
+    45deg,
+    rgba(34, 211, 238, 0.6) 0,
+    rgba(34, 211, 238, 0.6) 3px,
+    transparent 3px,
+    transparent 6px
+  );
+}
+
+.pi-count {
+  text-align: right;
+  color: var(--dim);
+  font-size: 10px;
+}
+
+/* --- bottom rail: scale bar + minimap --- */
+.viewer-bottom {
+  position: absolute;
+  left: 12px;
+  bottom: 12px;
+  display: flex;
+  align-items: flex-end;
+  gap: 12px;
+  z-index: 2;
+}
+
+.scalebar {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 10px;
+  background: var(--chrome-bg);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  backdrop-filter: blur(8px);
+}
+
+.scalebar-line {
+  height: 3px;
+  background: var(--text);
+  border-left: 1px solid var(--text);
+  border-right: 1px solid var(--text);
+  box-sizing: content-box;
+  min-width: 24px;
+}
+
+.minimap {
+  position: relative;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  overflow: hidden;
+  cursor: crosshair;
+  background: #000;
+}
+
+.minimap img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  opacity: 0.75;
+}
+
+.minimap-view {
+  position: absolute;
+  border: 1px solid var(--accent);
+  background: rgba(34, 211, 238, 0.12);
+  pointer-events: none;
 }

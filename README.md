@@ -16,7 +16,7 @@ decisions, and how to run it.
 | 0 | Scaffolding — Docker Compose, health check, Vite dev server | ✅ done |
 | 1 | Offline ingestion (`manage.py ingest`) | ✅ done |
 | 2 | Tile server (naive) + OpenSeadragon check | ✅ done |
-| 3 | Custom canvas viewer | ⬜ |
+| 3 | Custom canvas viewer | ✅ done |
 | 4 | Async ingestion + WebSocket progress | ⬜ |
 | 5 | Annotations | ⬜ |
 | 6 | Performance (3 tile-serving impls, benchmarks) | ⬜ |
@@ -96,6 +96,35 @@ full-slide overview to full resolution, served entirely by our endpoints.
 Verified end to end against the 1.5 gigapixel fixture: OSD resolves tiles from
 level 8 (overview) through level 16 (full res), all `200`; missing tiles return
 a fast empty `404`.
+
+### The custom viewer (Phase 3)
+
+OpenSeadragon is gone. `frontend/src/viewer/` is a hand-written Canvas 2D
+deep-zoom viewer built in the order SPEC.md 6 prescribes — each piece depends on
+the last:
+
+| Module | Role |
+|---|---|
+| `coords.ts` | image / level / screen conversions, pure functions, round-trip property-tested (`coords.test.ts`) |
+| `levels.ts` | `ceil(maxLevel + log2(scale))` level selection with a hysteresis band so a slow zoom on a boundary doesn't thrash |
+| `tiles.ts` | visible-tile-set (viewport rect → tile grid, nearest-centre-first), ancestor indexing, content/overlap geometry |
+| `TileCache.ts` | LRU (~600), `.close()` on eviction, lowest 5 levels pinned |
+| `TileLoader.ts` | `createImageBitmap`, `AbortController` per request, priority queue capped at 12 in flight, dedup, 404 memo |
+| `renderer.ts` | the render pass: draw cached tiles; under any that are missing, blit the nearest cached ancestor scaled up — blurry-then-sharp, never a white flash |
+| `input.ts` | cursor-anchored wheel zoom, drag pan, keyboard (arrows / `+` `-` / `0` / `Esc`), trackpad pinch |
+| `SlideViewer.tsx` | wires it together: viewport in a `useRef`, one `requestAnimationFrame` loop, two layered canvases, React state only for the chrome |
+| `PyramidInspector.tsx` | the signature element — a live bar per level: active level, tiles cached, tiles in flight |
+| `ScaleBar.tsx` / `Minimap.tsx` | round-number physical scale bar; thumbnail with a viewport box, click to jump |
+
+Run the viewer tests: `docker compose exec frontend npm test`.
+
+**Phase 3 is done when** you can navigate a gigapixel slide from overview to
+full resolution with no blank frames during zoom, the viewport survives a hard
+refresh (it lives in the URL hash — `#slide=<id>&x=&y=&z=`), and OpenSeadragon
+is deleted. Verified against the 1.5 gigapixel fixture: fast zoom in and out,
+rapid pan, and minimap jumps all hold content on screen via the ancestor
+fallback; the pyramid inspector shows the LRU filling to 600 and evicting.
+Frame-time profiling is Phase 6.
 
 ### Services
 
@@ -232,3 +261,47 @@ down and caches the result in Redis when `?max` is smaller.
 shrink-on-load read once at ingest keeps the endpoint cheap. `size="down"` is
 deliberately not passed to libvips `thumbnail` — on a pyramidal TIFF it makes
 libvips pick a tiny pyramid page; an explicit no-enlarge clamp is used instead.
+
+### D12 — Viewport state in a ref, not React state
+
+**Decided:** `centerX`/`centerY`/`scale` live in a `useRef`; input handlers
+mutate it and set a dirty flag; one `requestAnimationFrame` loop reads it and
+draws imperatively. React state holds only slide metadata and the chrome
+(inspector, scale bar) which change at human speed.
+**Alternatives:** `useState` for the viewport; a state library.
+**Why:** SPEC.md 6.1. Pan and zoom update at 60 Hz; a `setState` per frame
+re-renders the tree and destroys the frame budget. The chrome is updated from
+the refs on a 100 ms tick instead.
+
+### D13 — No `<StrictMode>` around the viewer
+
+**Decided:** the app renders without `<StrictMode>`.
+**Alternatives:** keep StrictMode and make every effect double-invoke-safe.
+**Why:** the viewer drives an imperative rAF loop, tile loaders with
+`AbortController`s, and `ImageBitmap` lifetimes by hand. StrictMode's deliberate
+mount/unmount/mount ran two render loops against one canvas and had the cache's
+cleanup `.close()` bitmaps that the second mount still referenced — a runaway,
+not a real bug to fix. The imperative teardown in each effect is already
+correct for real unmounts.
+
+### D14 — Progressive rendering by ancestor sub-rectangle
+
+**Decided:** when a target-level tile is not yet cached, the renderer walks up
+the pyramid to the nearest cached ancestor and draws the matching
+sub-rectangle, scaled up, in the same frame the target is cleared.
+**Alternatives:** paint white and pop when the real tile lands; keep the old
+level's tiles until the new ones are all in.
+**Why:** SPEC.md 6.5 — this is what makes zoom feel solid instead of flashing.
+The lowest 5 levels are pinned in the cache and prefetched on open so the
+fallback always has something, even right after a hard zoom.
+
+### D15 — Viewport persisted in the URL hash
+
+**Decided:** `#slide=<id>&x=<img>&y=<img>&z=<fractional level>`, written on a
+400 ms tick, read on mount.
+**Alternatives:** `localStorage`; a query string; no persistence.
+**Why:** SPEC.md 6.7. A hard refresh restores exactly where you were
+(success criterion 5), a region becomes a shareable link — which is how
+pathologists actually work — and a bug report becomes a URL. `z` is the
+fractional pyramid level (`maxLevel + log2(scale)`), which reads naturally and
+is resolution-independent.
