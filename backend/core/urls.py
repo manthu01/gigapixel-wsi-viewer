@@ -29,5 +29,16 @@ urlpatterns = [
         views.tile,
         name="slide-tile-dzi",
     ),
+    # Annotations (SPEC.md 5.2).
+    path(
+        "slides/<uuid:slide_id>/annotations/",
+        views.SlideAnnotationsView.as_view(),
+        name="slide-annotations",
+    ),
+    path(
+        "annotations/<uuid:pk>/",
+        views.AnnotationDetailView.as_view(),
+        name="annotation-detail",
+    ),
     path("", include(router.urls)),
 ]

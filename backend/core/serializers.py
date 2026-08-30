@@ -1,7 +1,8 @@
 from rest_framework import serializers
 
+from .geometry import GeometryError, validate_geometry
 from .ingest.backends import list_backends
-from .models import Slide
+from .models import Annotation, Slide
 
 
 class SlideUploadSerializer(serializers.Serializer):
@@ -70,3 +71,38 @@ class SlideSerializer(serializers.ModelSerializer):
 
     def get_thumbnailUrl(self, obj) -> str:
         return f"{self._base(obj)}/thumbnail.jpg"
+
+
+class AnnotationSerializer(serializers.ModelSerializer):
+    """Annotation geometry is always level-0 image pixels (SPEC.md 5.1)."""
+
+    bbox = serializers.SerializerMethodField()
+
+    class Meta:
+        model = Annotation
+        fields = [
+            "id",
+            "slide",
+            "kind",
+            "geometry",
+            "label",
+            "color",
+            "notes",
+            "bbox",
+            "created_at",
+            "updated_at",
+        ]
+        read_only_fields = ["id", "slide", "bbox", "created_at", "updated_at"]
+
+    def get_bbox(self, obj) -> list[float]:
+        return [obj.bbox_x0, obj.bbox_y0, obj.bbox_x1, obj.bbox_y1]
+
+    def validate(self, attrs):
+        kind = attrs.get("kind") or getattr(self.instance, "kind", None)
+        geometry = attrs.get("geometry")
+        if geometry is not None:
+            try:
+                attrs["geometry"] = validate_geometry(kind, geometry)
+            except GeometryError as exc:
+                raise serializers.ValidationError({"geometry": str(exc)})
+        return attrs

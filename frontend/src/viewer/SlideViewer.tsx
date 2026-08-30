@@ -22,6 +22,9 @@ import { attachInput } from "./input";
 import { PyramidInspector, type InspectorData } from "./PyramidInspector";
 import { ScaleBar } from "./ScaleBar";
 import { Minimap } from "./Minimap";
+import { useAnnotationTools } from "./annotations/useAnnotationTools";
+import { renderAnnotations } from "./annotations/render";
+import { AnnotationToolbar } from "./annotations/AnnotationToolbar";
 
 const PINNED_LEVEL_MAX = 5;
 const CACHE_SIZE = 600;
@@ -48,6 +51,7 @@ export function SlideViewer({ slide, onBack }: { slide: Slide; onBack: () => voi
   const dprRef = useRef<number>(Math.max(1, Math.min(window.devicePixelRatio || 1, 3)));
   const levelRef = useRef<number | null>(null);
   const dirtyRef = useRef(true);
+  const overlayDirtyRef = useRef(true);
   const renderStatsRef = useRef<RenderStats>({
     level: 0,
     drawnAtLevel: 0,
@@ -97,6 +101,11 @@ export function SlideViewer({ slide, onBack }: { slide: Slide; onBack: () => voi
   }));
   const [vpTick, setVpTick] = useState(0); // bump to re-render minimap/scalebar
 
+  // --- annotations (SPEC.md 5.1 / 6.8) ---
+  const annot = useAnnotationTools(slide.id, geo, slide.mppX, slide.mppY, vpRef, () => {
+    overlayDirtyRef.current = true;
+  });
+
   // --- size the canvases to the container * dpr ---
   const resize = () => {
     const wrap = wrapRef.current;
@@ -114,6 +123,7 @@ export function SlideViewer({ slide, onBack }: { slide: Slide; onBack: () => voi
     }
     vpRef.current = clampViewport(vpRef.current, geo, cs);
     dirtyRef.current = true;
+    overlayDirtyRef.current = true;
   };
 
   useLayoutEffect(() => {
@@ -143,13 +153,15 @@ export function SlideViewer({ slide, onBack }: { slide: Slide; onBack: () => voi
   // --- the render loop (SPEC.md 6.1) ---
   useEffect(() => {
     const ctx = tileCanvasRef.current?.getContext("2d", { alpha: false });
-    if (!ctx) return;
+    const overlayCtx = overlayCanvasRef.current?.getContext("2d");
+    if (!ctx || !overlayCtx) return;
     let raf = 0;
     let timer = 0;
     let frames = 0;
     let fpsWindowStart = performance.now();
 
     const tick = () => {
+      const tilesMoved = dirtyRef.current;
       if (dirtyRef.current) {
         const t0 = performance.now();
         try {
@@ -169,6 +181,26 @@ export function SlideViewer({ slide, onBack }: { slide: Slide; onBack: () => voi
         }
         const dt = performance.now() - t0;
         if (dt > 40) console.warn(`[viewer] slow frame ${dt.toFixed(0)}ms`);
+      }
+      // Annotations redraw when the viewport moved (they must track the tissue)
+      // or when a shape / selection / draft changed.
+      if (tilesMoved || overlayDirtyRef.current) {
+        try {
+          renderAnnotations(
+            overlayCtx,
+            dprRef.current,
+            vpRef.current,
+            sizeRef.current,
+            {
+              ...annot.stateRef.current,
+              mppX: slide.mppX,
+              mppY: slide.mppY,
+            },
+          );
+        } catch (err) {
+          console.error("[viewer] annotation frame threw", err);
+        }
+        overlayDirtyRef.current = false;
       }
       frames++;
       const now = performance.now();
@@ -208,9 +240,19 @@ export function SlideViewer({ slide, onBack }: { slide: Slide; onBack: () => voi
       geo,
       onChange: () => {
         dirtyRef.current = true;
+        overlayDirtyRef.current = true;
       },
+      controller: () => annot.controller,
     });
-  }, [geo]);
+  }, [geo, annot.controller]);
+
+  // --- cursor reflects the active tool ---
+  useEffect(() => {
+    const el = overlayCanvasRef.current;
+    if (!el) return;
+    el.style.cursor =
+      annot.tool === "pan" ? "grab" : annot.tool === "select" ? "default" : "crosshair";
+  }, [annot.tool]);
 
   // --- slow tick: copy refs into React state for the chrome ---
   useEffect(() => {
@@ -272,6 +314,19 @@ export function SlideViewer({ slide, onBack }: { slide: Slide; onBack: () => voi
           L{hud.activeLevel} · {hud.fracLevel.toFixed(2)} · {nativePct}% native
         </span>
       </div>
+
+      <AnnotationToolbar
+        tool={annot.tool}
+        setTool={annot.setTool}
+        selected={annot.selected}
+        count={annot.stateRef.current.annotations.length}
+        mppX={slide.mppX}
+        mppY={slide.mppY}
+        onUpdate={annot.updateSelected}
+        onDelete={annot.deleteSelected}
+      />
+
+      {annot.error && <div className="annot-error mono">{annot.error}</div>}
 
       <div className="viewer-corner">
         <PyramidInspector data={hud} />

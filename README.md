@@ -18,7 +18,7 @@ decisions, and how to run it.
 | 2 | Tile server (naive) + OpenSeadragon check | ✅ done |
 | 3 | Custom canvas viewer | ✅ done |
 | 4 | Async ingestion + WebSocket progress | ✅ done |
-| 5 | Annotations | ⬜ |
+| 5 | Annotations | ✅ done |
 | 6 | Performance (3 tile-serving impls, benchmarks) | ⬜ |
 | 7 | Finish — README, decision log, demo GIF | ⬜ |
 
@@ -146,6 +146,34 @@ corruption. Verified: `docker kill` of the worker at 46 % (≈14 000 partial
 tiles on disk) left the row `processing`, not `ready`, so no tiles were served;
 on worker restart a `worker_ready` handler re-dispatched the slide, the partial
 pyramid was wiped, and it rebuilt to exactly 31 106 verified tiles.
+
+### Annotating (Phase 5)
+
+Pick a tool from the top toolbar: polygon (click vertices, double-click to
+close), rectangle / ellipse (drag), polyline, point, or select (click a shape
+to edit — drag its handles or body, set a label and colour, `Delete` to
+remove). `Esc` cancels an in-progress shape. Saves are optimistic: the shape is
+drawn immediately and reverts with an error if the `POST`/`PATCH` fails.
+
+| Endpoint | |
+|---|---|
+| `GET /api/slides/{id}/annotations/?bbox=x0,y0,x1,y1` | list, optional viewport filter (indexed) |
+| `POST /api/slides/{id}/annotations/` | create |
+| `PATCH /api/annotations/{id}/` · `DELETE /api/annotations/{id}/` | edit / remove |
+
+**The invariant:** `Annotation.geometry` is stored in full-resolution
+(level-0) image pixels — never screen, never level-relative. The viewer
+converts screen↔image only at the input and render boundaries
+(`viewer/annotations/geometry.ts`, `render.ts`). Area is the shoelace formula
+(polygon) or `w·h` / `π·a·b`, reported in µm² when the slide has `mpp`, else px².
+
+**Phase 5 is done when** an annotation drawn at high zoom is pixel-accurate on
+the same tissue at low zoom and after a refresh. Verified: a triangle drawn at
+z≈14.5 stored coordinates `[[19808,13751],[20147,13808],[19977,14119]]`; after
+zooming out to z≈10.3 the overlay stroke landed within a pixel of where
+`image→screen` predicts, and after a hard refresh the geometry was byte-for-byte
+identical and re-rendered on the same cells. Selecting and dragging a rectangle
+60 screen px at scale 0.5 moved it exactly 120 image px.
 
 ### Services
 
@@ -368,4 +396,42 @@ request.
 the upload off the Python heap; nginx passes it through with
 `proxy_request_buffering off` and no body-size cap. Presigned-URL upload is the
 S3-path equivalent and is noted for later.
+
+### D19 — Annotation geometry only ever in level-0 image coordinates
+
+**Decided:** `Annotation.geometry` is GeoJSON-shaped and stored in
+full-resolution image pixels. No zoom level, no screen coordinate, no
+level-relative coordinate is ever persisted. The viewer converts
+screen↔image at exactly two points — pointer input and canvas render.
+**Alternatives:** store screen coords + the zoom they were drawn at; store
+level-relative coords.
+**Why:** SPEC.md 5.1 calls this "the single most important invariant in the
+project" — a shape drawn at level 12 must land on the same nucleus at level 16
+and after a refresh, and anything else drifts. `geometry.ts` is pure and
+property-tested so the conversions are trustworthy.
+
+### D20 — Derived, indexed bbox columns for the `?bbox` filter
+
+**Decided:** `Annotation.save()` recomputes `bbox_x0..y1` from the geometry;
+the list endpoint's `?bbox=` filter is a four-column range query against a
+`(slide, bbox_x0, bbox_x1)` index.
+**Alternatives:** filter in Python after loading all of a slide's annotations;
+PostGIS.
+**Why:** SPEC.md 5.2 has the parameter, and the viewer will eventually load
+annotations by viewport. A plain B-tree range query is enough at this scale and
+needs no GIS extension; the bbox is cheap to keep current on write.
+
+### D21 — Optimistic annotation edits, second canvas, hand-rolled tools
+
+**Decided:** annotations draw on the overlay canvas (above the tiles);
+create/patch/delete update local state immediately and revert on API failure;
+the tool state machine (`useAnnotationTools`) is hand-written, sharing the
+overlay's pointer stream with pan/zoom via a controller that gets first refusal
+on each event.
+**Alternatives:** a drawing library (e.g. an OpenSeadragon plugin, paper.js);
+round-trip every edit before showing it.
+**Why:** SPEC.md 6.1/6.8 — the overlay redraws on every mouse move while
+drawing without touching the tile canvas; optimistic UI keeps drawing responsive
+at 60 Hz; and the tools are simple enough (5 shapes, vertex/body drag) that a
+library would be more integration risk than code saved.
 

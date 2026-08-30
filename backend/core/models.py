@@ -1,5 +1,6 @@
 import uuid
 
+from django.conf import settings
 from django.db import models
 
 
@@ -56,3 +57,86 @@ class Slide(models.Model):
 
     def __str__(self) -> str:
         return f"{self.name} ({self.status})"
+
+
+class Annotation(models.Model):
+    """A shape drawn on a slide.
+
+    **Geometry is stored in full-resolution (DZI level-0 / max-level) image
+    pixel coordinates — never screen coordinates and never level-relative
+    coordinates.** This is the single most important invariant in the project:
+    a shape drawn at zoom level 12 must land on the same nucleus at level 16 and
+    after a refresh. If a zoom level is ever stored next to a coordinate, that
+    is a bug. See SPEC.md 5.1.
+
+    ``geometry`` is GeoJSON-shaped:
+      polygon / polyline : {"type": "Polygon"|"LineString", "coordinates": [[[x, y], ...]]}
+      rectangle / ellipse: {"type": "Rectangle"|"Ellipse", "coordinates": [[x0, y0], [x1, y1]]}
+      point              : {"type": "Point", "coordinates": [x, y]}
+
+    ``bbox_*`` is derived from ``geometry`` on save and indexed so the list
+    endpoint's ``?bbox=`` filter is a cheap query, not a full scan.
+    """
+
+    class Kind(models.TextChoices):
+        POLYGON = "polygon"
+        RECTANGLE = "rectangle"
+        ELLIPSE = "ellipse"
+        POINT = "point"
+        POLYLINE = "polyline"
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    slide = models.ForeignKey(
+        Slide, related_name="annotations", on_delete=models.CASCADE
+    )
+    kind = models.CharField(max_length=16, choices=Kind.choices)
+    geometry = models.JSONField()  # ALWAYS level-0 image coordinates
+    label = models.CharField(max_length=128, blank=True)
+    color = models.CharField(max_length=9, default="#22D3EE")
+    notes = models.TextField(blank=True)
+
+    bbox_x0 = models.FloatField(default=0.0)
+    bbox_y0 = models.FloatField(default=0.0)
+    bbox_x1 = models.FloatField(default=0.0)
+    bbox_y1 = models.FloatField(default=0.0)
+
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["created_at"]
+        indexes = [
+            models.Index(fields=["slide", "kind"]),
+            models.Index(fields=["slide", "bbox_x0", "bbox_x1"]),
+        ]
+
+    def recompute_bbox(self) -> None:
+        coords = _flatten_coords(self.geometry.get("coordinates", []))
+        if not coords:
+            return
+        xs = [c[0] for c in coords]
+        ys = [c[1] for c in coords]
+        self.bbox_x0, self.bbox_x1 = min(xs), max(xs)
+        self.bbox_y0, self.bbox_y1 = min(ys), max(ys)
+
+    def save(self, *args, **kwargs):
+        self.recompute_bbox()
+        super().save(*args, **kwargs)
+
+    def __str__(self) -> str:
+        return f"{self.kind} on {self.slide_id}"
+
+
+def _flatten_coords(node) -> list[list[float]]:
+    """GeoJSON coordinates nest to different depths by type; walk to the [x, y] pairs."""
+    if not isinstance(node, list):
+        return []
+    if len(node) == 2 and all(isinstance(v, (int, float)) for v in node):
+        return [node]
+    out: list[list[float]] = []
+    for child in node:
+        out.extend(_flatten_coords(child))
+    return out

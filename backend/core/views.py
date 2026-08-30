@@ -14,14 +14,19 @@ from django.conf import settings
 from django.core.cache import cache
 from django.db import connection
 from django.http import FileResponse, HttpResponse
-from rest_framework import mixins, status, viewsets
+from rest_framework import generics, mixins, status, viewsets
 from rest_framework.decorators import action, api_view
+from rest_framework.exceptions import NotFound
 from rest_framework.parsers import FormParser, MultiPartParser
 from rest_framework.response import Response
 
 from .ingest.thumbnail import STORED_MAX_DIM, resize_jpeg
-from .models import Slide
-from .serializers import SlideSerializer, SlideUploadSerializer
+from .models import Annotation, Slide
+from .serializers import (
+    AnnotationSerializer,
+    SlideSerializer,
+    SlideUploadSerializer,
+)
 from .storage import get_storage
 from .tasks import ingest_slide
 
@@ -246,3 +251,43 @@ def thumbnail(request, slide_id):
     resp = HttpResponse(body, content_type="image/jpeg")
     resp["Cache-Control"] = _IMMUTABLE
     return resp
+
+
+# --------------------------------------------------------------------------
+# Annotations (SPEC.md 5.2) — geometry is always level-0 image coordinates
+# --------------------------------------------------------------------------
+class SlideAnnotationsView(generics.ListCreateAPIView):
+    serializer_class = AnnotationSerializer
+    # The viewer wants every annotation in view at once, not pages.
+    pagination_class = None
+
+    def _slide(self) -> Slide:
+        slide = Slide.objects.filter(pk=self.kwargs["slide_id"]).first()
+        if slide is None:
+            raise NotFound("slide not found")
+        return slide
+
+    def get_queryset(self):
+        qs = Annotation.objects.filter(slide_id=self.kwargs["slide_id"])
+        bbox = self.request.query_params.get("bbox")
+        if bbox:
+            try:
+                x0, y0, x1, y1 = (float(v) for v in bbox.split(","))
+            except ValueError:
+                raise NotFound("bbox must be x0,y0,x1,y1")
+            # keep annotations whose bounding box overlaps the query box
+            qs = qs.filter(
+                bbox_x0__lte=x1,
+                bbox_x1__gte=x0,
+                bbox_y0__lte=y1,
+                bbox_y1__gte=y0,
+            )
+        return qs
+
+    def perform_create(self, serializer):
+        serializer.save(slide=self._slide())
+
+
+class AnnotationDetailView(generics.RetrieveUpdateDestroyAPIView):
+    queryset = Annotation.objects.all()
+    serializer_class = AnnotationSerializer
