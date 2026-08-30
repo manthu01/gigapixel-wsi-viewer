@@ -79,9 +79,11 @@ services:
       MINIO_BUCKET: ${MINIO_BUCKET:-slides}
       STORAGE_BACKEND: ${STORAGE_BACKEND:-filesystem}
       TILE_ROOT: /data/slides
+      UPLOAD_ROOT: /data/uploads
     volumes:
       - ./backend:/app
       - slide_data:/data/slides
+      - upload_data:/data/uploads
     depends_on:
       postgres:
         condition: service_healthy
@@ -110,9 +112,11 @@ services:
       REDIS_URL: redis://redis:6379/0
       STORAGE_BACKEND: ${STORAGE_BACKEND:-filesystem}
       TILE_ROOT: /data/slides
+      UPLOAD_ROOT: /data/uploads
     volumes:
       - ./backend:/app
       - slide_data:/data/slides
+      - upload_data:/data/uploads
     depends_on:
       postgres:
         condition: service_healthy
@@ -144,4 +148,5 @@ volumes:
   postgres_data:
   minio_data:
   slide_data:
+  upload_data:
   frontend_node_modules:

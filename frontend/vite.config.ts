@@ -15,6 +15,11 @@ export default defineConfig({
         target: process.env.VITE_PROXY_TARGET ?? "http://nginx:80",
         changeOrigin: true,
       },
+      "/ws": {
+        target: process.env.VITE_PROXY_TARGET ?? "http://nginx:80",
+        ws: true,
+        changeOrigin: true,
+      },
     },
   },
 });

@@ -84,6 +84,12 @@ CELERY_TASK_TRACK_STARTED = True
 # --- Storage ---
 STORAGE_BACKEND = env("STORAGE_BACKEND", default="filesystem")
 TILE_ROOT = Path(env("TILE_ROOT", default="/data/slides"))
+UPLOAD_ROOT = Path(env("UPLOAD_ROOT", default="/data/uploads"))
+
+# Slide uploads are large. Django streams file parts to a temp file above
+# FILE_UPLOAD_MAX_MEMORY_SIZE; the non-file part of the request stays tiny.
+DATA_UPLOAD_MAX_MEMORY_SIZE = 10 * 1024 * 1024
+FILE_UPLOAD_MAX_MEMORY_SIZE = 5 * 1024 * 1024
 
 # --- DRF ---
 REST_FRAMEWORK = {

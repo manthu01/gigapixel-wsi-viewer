@@ -107,3 +107,7 @@ def get_backend(name: str) -> PyramidBackend:
         raise ValueError(
             f"unknown pyramid backend {name!r}; have {sorted(_BACKENDS)}"
         )
+
+
+def list_backends() -> list[str]:
+    return sorted(_BACKENDS)

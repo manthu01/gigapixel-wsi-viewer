@@ -88,12 +88,21 @@ h1 {
 }
 
 .thumb-placeholder {
-  display: grid;
-  place-items: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 0 24px;
   color: var(--dim);
-  font-size: 13px;
+  font-size: 12px;
   text-transform: uppercase;
   letter-spacing: 0.1em;
+}
+
+.thumb-placeholder .bar {
+  width: 100%;
+  flex: none;
 }
 
 .slide-meta {
@@ -101,6 +110,105 @@ h1 {
   display: flex;
   flex-direction: column;
   gap: 4px;
+}
+
+/* --- uploader --- */
+.slide-list {
+  border-radius: 10px;
+  transition: outline-color 0.15s;
+  outline: 2px dashed transparent;
+  outline-offset: 8px;
+}
+
+.slide-list.drag-over {
+  outline-color: var(--accent);
+}
+
+.uploader {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 24px 0 8px;
+}
+
+.uploader button,
+.card-actions button {
+  background: transparent;
+  border: 1px solid var(--border);
+  color: var(--text);
+  border-radius: 6px;
+  padding: 6px 12px;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.uploader button:hover,
+.card-actions button:hover {
+  border-color: var(--accent);
+}
+
+.card-actions {
+  display: flex;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.card-actions button {
+  padding: 3px 8px;
+  font-size: 11px;
+}
+
+.card-actions .danger:hover {
+  border-color: #f87171;
+  color: #f87171;
+}
+
+.upload-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 0;
+}
+
+.bar {
+  flex: 1;
+  height: 6px;
+  background: #05070a;
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  overflow: hidden;
+}
+
+.bar-fill {
+  height: 100%;
+  background: var(--accent);
+  transition: width 0.3s ease;
+}
+
+.bar.pulse .bar-fill {
+  animation: barpulse 1.6s ease-in-out infinite;
+}
+
+@keyframes barpulse {
+  0%,
+  100% {
+    opacity: 0.55;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
+.dim {
+  opacity: 0.6;
+}
+
+.slide-thumb {
+  display: block;
+}
+
+.slide-card.ready .slide-thumb {
+  cursor: pointer;
 }
 
 .empty {

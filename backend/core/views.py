@@ -7,19 +7,23 @@ that Phase 6 benchmarks. Do not optimise it here; the progression is the point.
 """
 from __future__ import annotations
 
+import uuid
 from pathlib import Path
 
+from django.conf import settings
 from django.core.cache import cache
 from django.db import connection
 from django.http import FileResponse, HttpResponse
-from rest_framework import mixins, viewsets
-from rest_framework.decorators import api_view
+from rest_framework import mixins, status, viewsets
+from rest_framework.decorators import action, api_view
+from rest_framework.parsers import FormParser, MultiPartParser
 from rest_framework.response import Response
 
 from .ingest.thumbnail import STORED_MAX_DIM, resize_jpeg
 from .models import Slide
-from .serializers import SlideSerializer
+from .serializers import SlideSerializer, SlideUploadSerializer
 from .storage import get_storage
+from .tasks import ingest_slide
 
 
 # --------------------------------------------------------------------------
@@ -92,10 +96,70 @@ class SlideViewSet(
 ):
     queryset = Slide.objects.all()
     serializer_class = SlideSerializer
+    parser_classes = [MultiPartParser, FormParser]
+
+    def create(self, request, *args, **kwargs):
+        """Upload a slide. The file is streamed to disk, a `pending` row is
+        created, and ingestion is dispatched to the Celery `ingest` queue.
+        Returns 202 with the slide; progress arrives over the status WebSocket.
+        """
+        form = SlideUploadSerializer(data=request.data)
+        form.is_valid(raise_exception=True)
+        upload = form.validated_data["file"]
+
+        slide_id = uuid.uuid4()
+        dest_dir = Path(settings.UPLOAD_ROOT) / str(slide_id)
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        dest = dest_dir / Path(upload.name).name
+        with dest.open("wb") as fh:
+            for chunk in upload.chunks():
+                fh.write(chunk)
+
+        slide = Slide.objects.create(
+            id=slide_id,
+            name=form.validated_data.get("name") or Path(upload.name).stem,
+            source_path=str(dest),
+            tile_size=form.validated_data["tile_size"],
+            overlap=form.validated_data["overlap"],
+            tile_format="jpeg",
+            backend=form.validated_data["backend"],
+            status=Slide.Status.PENDING,
+        )
+        task = ingest_slide.delay(str(slide.id))
+        Slide.objects.filter(pk=slide.id).update(task_id=task.id)
+        slide.task_id = task.id
+
+        return Response(
+            SlideSerializer(slide).data, status=status.HTTP_202_ACCEPTED
+        )
+
+    @staticmethod
+    def _reingest(slide: Slide):
+        task = ingest_slide.delay(str(slide.id))
+        Slide.objects.filter(pk=slide.id).update(
+            task_id=task.id, status=Slide.Status.PENDING, error=""
+        )
+
+    @action(detail=True, methods=["post"])
+    def retry(self, request, *args, **kwargs):
+        """POST /api/slides/{id}/retry/ — re-dispatch a failed ingest."""
+        slide = self.get_object()
+        if slide.status == Slide.Status.PROCESSING:
+            return Response(
+                {"detail": "already processing"}, status=status.HTTP_409_CONFLICT
+            )
+        self._reingest(slide)
+        slide.refresh_from_db()
+        return Response(SlideSerializer(slide).data, status=status.HTTP_202_ACCEPTED)
 
     def perform_destroy(self, instance: Slide) -> None:
-        # Drop the pyramid from disk along with the row.
+        # Drop the pyramid and the original upload from disk with the row.
         get_storage().discard(instance.id)
+        upload_dir = Path(settings.UPLOAD_ROOT) / str(instance.id)
+        if upload_dir.exists():
+            import shutil
+
+            shutil.rmtree(upload_dir, ignore_errors=True)
         instance.delete()
 
 

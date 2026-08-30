@@ -42,7 +42,8 @@ export function App() {
     <main className="shell">
       <h1>WSI Viewer</h1>
       <p className="sub">
-        Phase 3 — custom canvas viewer. Click a slide to open it.
+        Upload a whole-slide image and watch it ingest, then click it to open
+        the deep-zoom viewer.
       </p>
       <SlideList onOpen={openSlide} />
     </main>

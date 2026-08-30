@@ -17,7 +17,7 @@ decisions, and how to run it.
 | 1 | Offline ingestion (`manage.py ingest`) | ✅ done |
 | 2 | Tile server (naive) + OpenSeadragon check | ✅ done |
 | 3 | Custom canvas viewer | ✅ done |
-| 4 | Async ingestion + WebSocket progress | ⬜ |
+| 4 | Async ingestion + WebSocket progress | ✅ done |
 | 5 | Annotations | ⬜ |
 | 6 | Performance (3 tile-serving impls, benchmarks) | ⬜ |
 | 7 | Finish — README, decision log, demo GIF | ⬜ |
@@ -125,6 +125,27 @@ is deleted. Verified against the 1.5 gigapixel fixture: fast zoom in and out,
 rapid pan, and minimap jumps all hold content on screen via the ancestor
 fallback; the pyramid inspector shows the LRU filling to 600 and evicting.
 Frame-time profiling is Phase 6.
+
+### Uploading through the browser (Phase 4)
+
+Drag a `.svs` / `.tif` / `.ndpi` onto the slide list (or use the button). The
+file streams to disk, a `pending` `Slide` row is created, and ingestion is
+dispatched to the Celery `ingest` queue. A `WebSocket` (`/ws/slides/<id>/status/`,
+Django Channels) pushes progress; the card shows a live bar and flips to a
+thumbnail when it's `ready`. A failed ingest shows the error with a **Retry**.
+
+| Endpoint | |
+|---|---|
+| `POST /api/slides/` (multipart) | upload → `202` + the `pending` slide |
+| `POST /api/slides/{id}/retry/` | re-dispatch a failed (or stuck) ingest |
+| `WS /ws/slides/{id}/status/` | full slide state on connect, then every update |
+
+**Phase 4 is done when** you can drop a file in the browser and watch a
+progress bar to a viewable slide, and killing the worker mid-ingest leaves no
+corruption. Verified: `docker kill` of the worker at 46 % (≈14 000 partial
+tiles on disk) left the row `processing`, not `ready`, so no tiles were served;
+on worker restart a `worker_ready` handler re-dispatched the slide, the partial
+pyramid was wiped, and it rebuilt to exactly 31 106 verified tiles.
 
 ### Services
 
@@ -305,3 +326,46 @@ fallback always has something, even right after a hard zoom.
 pathologists actually work — and a bug report becomes a URL. `z` is the
 fractional pyramid level (`maxLevel + log2(scale)`), which reads naturally and
 is resolution-independent.
+
+### D16 — Idempotent ingestion + a worker-startup janitor
+
+**Decided:** `run_ingest_for_slide` always wipes any partial pyramid
+(`storage.prepare(force=True)`) before starting, so a re-run is a clean rebuild.
+The Celery task carries `acks_late` + `reject_on_worker_lost`, and a
+`worker_ready` signal re-dispatches any slide left `pending`/`processing` and
+frozen (`updated_at` older than 45 s).
+**Alternatives:** rely on the broker to redeliver; a short Redis
+`visibility_timeout`; Celery Beat polling.
+**Why:** SPEC.md 5.4/9 — a retry on a half-written pyramid must not produce a
+pyramid with holes, and a hard-killed worker must not leave a slide `processing`
+forever. Redis only redelivers an unacked task after its visibility timeout
+(default 1 h), and lowering that risks redelivering a task that is still running
+(our ingests are minutes long). The startup janitor recovers in seconds
+instead; the `updated_at` freshness check keeps it from stealing a live ingest.
+A stale redelivery that arrives later is a no-op — the task returns early when
+the slide is already `ready` under a different `task_id`.
+
+### D17 — WebSocket for progress, not polling
+
+**Decided:** `WS /ws/slides/<id>/status/` (Django Channels, Redis channel
+layer). The ingestion task publishes the serialized slide to a per-slide group
+on every couple of percent and on the terminal state; the consumer sends
+current state on connect.
+**Alternatives:** the frontend polls `GET /api/slides/<id>/` on an interval.
+**Why:** SPEC.md 5.2 lists the WebSocket, and it is also multi-user annotation's
+transport later. Progress is naturally push-shaped; polling would either lag or
+hammer the API. nginx proxies `/ws/` with the upgrade headers; `daphne` (already
+the `runserver` server via the installed app) handles the ASGI side.
+
+### D18 — Uploads streamed to a plain directory, ingestion async
+
+**Decided:** `POST /api/slides/` takes a multipart file, streams it to
+`<UPLOAD_ROOT>/<id>/<name>` in chunks, creates a `pending` row, and returns
+`202` immediately; a Celery task does the minutes-long work.
+**Alternatives:** presigned-URL direct-to-storage upload; ingest inside the
+request.
+**Why:** SPEC.md 5.4 — ingestion "cannot be a request". Chunked streaming keeps
+the upload off the Python heap; nginx passes it through with
+`proxy_request_buffering off` and no body-size cap. Presigned-URL upload is the
+S3-path equivalent and is noted for later.
+

@@ -1,6 +1,19 @@
 from rest_framework import serializers
 
+from .ingest.backends import list_backends
 from .models import Slide
+
+
+class SlideUploadSerializer(serializers.Serializer):
+    """Multipart slide upload. `file` is the source image; ingestion is async."""
+
+    file = serializers.FileField(write_only=True)
+    name = serializers.CharField(required=False, allow_blank=True, max_length=255)
+    backend = serializers.ChoiceField(
+        choices=list_backends(), default="vips-dzsave", required=False
+    )
+    tile_size = serializers.IntegerField(default=256, min_value=64, max_value=1024)
+    overlap = serializers.IntegerField(default=1, min_value=0, max_value=8)
 
 
 class SlideSerializer(serializers.ModelSerializer):
