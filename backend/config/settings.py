@@ -81,6 +81,13 @@ CELERY_TASK_ACKS_LATE = True
 CELERY_WORKER_PREFETCH_MULTIPLIER = 1
 CELERY_TASK_TRACK_STARTED = True
 
+# --- Tile serving (SPEC.md 5.3) ---
+# "naive" | "cached" | "xaccel". Default is the endpoint of the progression;
+# "xaccel" needs nginx in front (it is, for the app). The Phase 6 benchmark
+# overrides this per request with ?impl=.
+TILE_SERVING = env("TILE_SERVING", default="xaccel")
+TILE_META_CACHE_TTL = env.int("TILE_META_CACHE_TTL", default=300)
+
 # --- Storage ---
 STORAGE_BACKEND = env("STORAGE_BACKEND", default="filesystem")
 TILE_ROOT = Path(env("TILE_ROOT", default="/data/slides"))

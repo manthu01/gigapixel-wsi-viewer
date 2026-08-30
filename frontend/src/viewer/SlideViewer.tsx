@@ -18,6 +18,7 @@ import {
   renderTiles,
 } from "./renderer";
 import { type TileId, levelGrid, tileKey } from "./tiles";
+import { profiler } from "./profile";
 import { attachInput } from "./input";
 import { PyramidInspector, type InspectorData } from "./PyramidInspector";
 import { ScaleBar } from "./ScaleBar";
@@ -162,6 +163,7 @@ export function SlideViewer({ slide, onBack }: { slide: Slide; onBack: () => voi
 
     const tick = () => {
       const tilesMoved = dirtyRef.current;
+      let renderTimings = null;
       if (dirtyRef.current) {
         const t0 = performance.now();
         try {
@@ -174,6 +176,7 @@ export function SlideViewer({ slide, onBack }: { slide: Slide; onBack: () => voi
           );
           levelRef.current = res.stats.level;
           renderStatsRef.current = res.stats;
+          renderTimings = res.timings;
           if (res.complete) dirtyRef.current = false;
         } catch (err) {
           dirtyRef.current = false;
@@ -202,6 +205,7 @@ export function SlideViewer({ slide, onBack }: { slide: Slide; onBack: () => voi
         }
         overlayDirtyRef.current = false;
       }
+      profiler.record(tilesMoved, renderTimings);
       frames++;
       const now = performance.now();
       if (now - fpsWindowStart >= 500) {
@@ -222,10 +226,53 @@ export function SlideViewer({ slide, onBack }: { slide: Slide; onBack: () => voi
     };
     document.addEventListener("visibilitychange", onVisible);
     schedule();
+
+    // Phase 6 profiling hook: run N render passes synchronously across a zoom
+    // sweep and return the sub-phase breakdown. Synchronous so it measures the
+    // real per-pass cost even where rAF is paused (a backgrounded tab). The
+    // scheduling budget (16.7 ms at 60 fps) is a separate concern.
+    window.__renderProbe = (passes = 400) => {
+      const saved = { ...vpRef.current };
+      const savedLevel = levelRef.current;
+      const { maxLevel } = geo;
+      const fit = fitViewport(geo, sizeRef.current).scale;
+      profiler.start();
+      for (let i = 0; i < passes; i++) {
+        // triangle wave: fit-scale (overview) up to full resolution and back,
+        // panning as it goes — a sustained zoom sweep across every level.
+        const phase = (i / passes) * 2;
+        const k = phase < 1 ? phase : 2 - phase;
+        vpRef.current = clampViewport(
+          {
+            cx: saved.cx + Math.sin(i / 7) * 400,
+            cy: saved.cy + Math.cos(i / 9) * 400,
+            scale: fit * Math.pow(2, k * (maxLevel - 6)),
+          },
+          geo,
+          sizeRef.current,
+        );
+        const res = renderTiles(
+          ctx,
+          vpRef.current,
+          sizeRef.current,
+          { geo, cache, loader, dpr: dprRef.current },
+          levelRef.current,
+        );
+        levelRef.current = res.stats.level;
+        profiler.record(true, res.timings);
+      }
+      profiler.stop();
+      vpRef.current = saved;
+      levelRef.current = savedLevel;
+      dirtyRef.current = true;
+      return profiler.report();
+    };
+
     return () => {
       cancelAnimationFrame(raf);
       window.clearTimeout(timer);
       document.removeEventListener("visibilitychange", onVisible);
+      delete window.__renderProbe;
     };
   }, [geo, cache, loader]);
 

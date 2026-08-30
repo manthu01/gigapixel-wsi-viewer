@@ -14,6 +14,13 @@ channels==4.2.0
 channels-redis==4.2.1
 daphne==4.1.2
 
+# ASGI server for the compose stack — one process model for HTTP tiles and the
+# status WebSocket, with real worker concurrency (runserver is single-threaded
+# dev-only and makes the Phase 6 tile benchmark meaningless). gunicorn is the
+# process manager (multi-worker + --reload for the dev edit loop).
+uvicorn[standard]==0.32.1
+gunicorn==23.0.0
+
 # Image processing. pyvips needs libvips (installed in the Dockerfile);
 # openslide-python needs libopenslide0.
 pyvips==2.2.3

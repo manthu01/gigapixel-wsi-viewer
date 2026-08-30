@@ -24,11 +24,6 @@ class Command(BaseCommand):
         parser.add_argument("--tile-size", type=int, default=256)
         parser.add_argument("--overlap", type=int, default=1)
         parser.add_argument("--quality", type=int, default=85)
-        parser.add_argument(
-            "--force",
-            action="store_true",
-            help="Overwrite an existing pyramid directory for this slide.",
-        )
 
     def handle(self, *args, **opts):
         path = opts["path"]
@@ -43,6 +38,9 @@ class Command(BaseCommand):
 
         started = time.monotonic()
         try:
+            # Ingestion is always a clean rebuild — run_ingest_for_slide wipes
+            # any partial pyramid before it starts (SPEC.md 5.4), so there is no
+            # separate --force.
             result = ingest_source(
                 path,
                 name=opts["name"],
@@ -50,7 +48,6 @@ class Command(BaseCommand):
                 tile_size=opts["tile_size"],
                 overlap=opts["overlap"],
                 quality=opts["quality"],
-                force=opts["force"],
                 progress=progress,
             )
         except FileNotFoundError as exc:

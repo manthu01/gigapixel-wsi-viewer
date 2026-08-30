@@ -29,6 +29,7 @@ from .serializers import (
 )
 from .storage import get_storage
 from .tasks import ingest_slide
+from . import tileserve
 
 
 # --------------------------------------------------------------------------
@@ -140,6 +141,8 @@ class SlideViewSet(
 
     @staticmethod
     def _reingest(slide: Slide):
+        # Drop any cached "ready" metadata before the row leaves that state.
+        tileserve.invalidate(slide.id)
         task = ingest_slide.delay(str(slide.id))
         Slide.objects.filter(pk=slide.id).update(
             task_id=task.id, status=Slide.Status.PENDING, error=""
@@ -159,6 +162,7 @@ class SlideViewSet(
 
     def perform_destroy(self, instance: Slide) -> None:
         # Drop the pyramid and the original upload from disk with the row.
+        tileserve.invalidate(instance.id)
         get_storage().discard(instance.id)
         upload_dir = Path(settings.UPLOAD_ROOT) / str(instance.id)
         if upload_dir.exists():
@@ -202,25 +206,13 @@ def slide_dzi(request, slide_id):
 
 
 def tile(request, slide_id, level: int, col: int, row: int):
-    slide = _ready_slide(slide_id)
-    if slide is None:
-        return _fast_404()
-
-    # libvips writes ".jpg"; the canonical API path also uses ".jpg".
-    path = (
-        Path(slide.tile_root)
-        / "slide_files"
-        / str(level)
-        / f"{col}_{row}.jpg"
-    )
-    try:
-        fh = path.open("rb")
-    except (FileNotFoundError, NotADirectoryError):
-        return _fast_404()
-
-    resp = FileResponse(fh, content_type="image/jpeg")
-    resp["Cache-Control"] = _IMMUTABLE
-    return resp
+    """A tile. Which of the three SPEC.md 5.3 implementations serves it is
+    ``settings.TILE_SERVING`` by default; the Phase 6 benchmark harness picks
+    per request with ``?impl=naive|cached|xaccel``."""
+    impl = request.GET.get("impl") or settings.TILE_SERVING
+    if impl not in tileserve.VALID_IMPLS:
+        impl = "xaccel"
+    return tileserve.serve_tile(request, str(slide_id), level, col, row, impl)
 
 
 def thumbnail(request, slide_id):

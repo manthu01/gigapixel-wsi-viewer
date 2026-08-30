@@ -49,7 +49,9 @@ class ApiTests(APITestCase):
         self.assertIn(b"<Image", b"".join(r.streaming_content))
 
     def test_tile_served_with_immutable_cache(self):
-        r = self.client.get(f"/api/slides/{self.slide.id}/tiles/{self.slide.max_level}/0_0.jpg")
+        r = self.client.get(
+            f"/api/slides/{self.slide.id}/tiles/{self.slide.max_level}/0_0.jpg?impl=cached"
+        )
         self.assertEqual(r.status_code, 200)
         self.assertEqual(r["Content-Type"], "image/jpeg")
         self.assertIn("immutable", r["Cache-Control"])

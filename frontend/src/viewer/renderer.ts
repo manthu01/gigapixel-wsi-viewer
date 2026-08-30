@@ -33,8 +33,20 @@ export interface RenderStats {
   missingNoFallback: number;
 }
 
+/** Sub-phase timings for one render pass, in ms (SPEC.md 6 / Phase 6 profiling). */
+export interface RenderTimings {
+  visible: number; // level selection + visible-tile-set computation
+  clear: number; // setTransform + clearRect
+  fallback: number; // pass 1 — ancestor sub-rectangle blits
+  sharp: number; // pass 2 — target-level tiles + request scheduling
+  retain: number; // cache retention bookkeeping
+  total: number;
+  visibleCount: number;
+}
+
 export interface RenderResult {
   stats: RenderStats;
+  timings: RenderTimings;
   /** true if every visible tile was drawn from its own level (nothing pending) */
   complete: boolean;
 }
@@ -95,13 +107,16 @@ export function renderTiles(
   currentLevel: number | null,
 ): RenderResult {
   const { geo, cache, loader, dpr } = rc;
+  const t0 = performance.now();
   const level = selectLevel(vp.scale, geo.maxLevel, currentLevel);
   const vis = visibleTiles(geo, vp, cs, level, 1);
+  const tVisible = performance.now();
 
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.clearRect(0, 0, cs.width, cs.height);
   ctx.imageSmoothingEnabled = true;
   ctx.imageSmoothingQuality = "low";
+  const tClear = performance.now();
 
   const stats: RenderStats = {
     level,
@@ -127,6 +142,7 @@ export function renderTiles(
     }
     if (!filled) stats.missingNoFallback++;
   }
+  const tFallback = performance.now();
 
   // Pass 2 — sharp tiles at the target level, on top of the fallback.
   for (const t of vis.tiles) {
@@ -142,15 +158,27 @@ export function renderTiles(
     }
   }
 
+  const tSharp = performance.now();
+
   // Keep only what is visible (plus its ancestors, which the fallback needs).
   const keep = new Set(vis.keys);
   for (const t of vis.tiles) {
     for (let k = 1; t.level - k >= 0; k++) keep.add(tileKey(ancestorTile(t, k)));
   }
   loader.retain(keep);
+  const tRetain = performance.now();
 
   return {
     stats,
+    timings: {
+      visible: tVisible - t0,
+      clear: tClear - tVisible,
+      fallback: tFallback - tClear,
+      sharp: tSharp - tFallback,
+      retain: tRetain - tSharp,
+      total: tRetain - t0,
+      visibleCount: vis.tiles.length,
+    },
     complete: stats.drawnAtLevel === vis.tiles.length,
   };
 }

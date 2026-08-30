@@ -19,7 +19,7 @@ decisions, and how to run it.
 | 3 | Custom canvas viewer | ✅ done |
 | 4 | Async ingestion + WebSocket progress | ✅ done |
 | 5 | Annotations | ✅ done |
-| 6 | Performance (3 tile-serving impls, benchmarks) | ⬜ |
+| 6 | Performance (3 tile-serving impls, benchmarks) | ✅ done |
 | 7 | Finish — README, decision log, demo GIF | ⬜ |
 
 ---
@@ -175,17 +175,150 @@ zooming out to z≈10.3 the overlay stroke landed within a pixel of where
 identical and re-rendered on the same cells. Selecting and dragging a rectangle
 60 screen px at scale 0.5 moved it exactly 120 image px.
 
+### Performance (Phase 6)
+
+**Three tile-serving implementations** (SPEC.md 5.3), selectable and benchmarked
+against one running stack:
+
+| `impl` | What Django does per tile | ETag | Notes |
+|---|---|---|---|
+| `naive` | one indexed `Slide` query, then streams the file with `FileResponse` | — | the Phase 2 baseline |
+| `cached` | `Slide` metadata from Redis (no Postgres); rejects out-of-grid tiles from the pyramid math with no disk touch; streams the file | Django, deterministic `"<id>.<l>.<c>.<r>"` → bodiless `304` | |
+| `xaccel` | same validation, then returns an **empty `200` + `X-Accel-Redirect`** — nginx serves the bytes with `sendfile()`, the file never enters Python | nginx's own file ETag; nginx answers conditional requests | the endpoint of the progression |
+
+`settings.TILE_SERVING` (env `TILE_SERVING`, default `xaccel`) picks the one the
+canonical `/tiles/` endpoint uses. Every tile URL also takes `?impl=naive|cached|xaccel`
+so the load test can measure all three without a restart.
+
+All three return a fast empty `404` (`Cache-Control: no-store`) for a tile
+outside the pyramid grid; `cached` and `xaccel` decide that from the geometry
+with no filesystem call.
+
+**HTTP/2 + TLS.** nginx also listens on `:8443` with `http2 on;` and a
+self-signed dev cert (generated into a volume by the `nginx-certs` one-shot
+container). HTTP/2 lifts HTTP/1.1's six-connections-per-origin limit, which
+otherwise makes tiles arrive in visible waves during a fast zoom (SPEC.md 6.6).
+
+**The web server is `gunicorn` + `uvicorn` workers**, not `runserver` — one
+process model for the HTTP tiles and the status WebSocket, with real worker
+concurrency so the benchmark measures a server rather than a dev loop. `--reload`
+keeps the edit loop.
+
+#### Running the benchmark
+
+Stack up, at least one `ready` slide, then (from the repo root):
+
+```bash
+SID=<slide-id>
+# warm: one client, one tile at a time — the SPEC.md "p95 < 50 ms warm" number
+for impl in naive cached xaccel; do
+  docker compose run --rm -e SLIDE_ID=$SID -e IMPL=$impl -e MODE=warm k6 run /scripts/tiles.js
+done
+# load: viewers ramping 1→30, each firing 40-tile viewport bursts
+for impl in naive cached xaccel; do
+  docker compose run --rm -e SLIDE_ID=$SID -e IMPL=$impl -e MODE=load -e VUS_MAX=30 k6 run /scripts/tiles.js
+done
+# HTTP/2: same, against the TLS listener
+docker compose run --rm -e SLIDE_ID=$SID -e IMPL=xaccel -e MODE=load -e BASE_URL=https://nginx k6 run /scripts/tiles.js
+```
+
+Render-loop profiling is a synchronous probe installed on the viewer while it is
+mounted — open a slide and run `await window.__renderProbe(600)` in the console
+for a sub-phase breakdown of 600 render passes across a zoom sweep. It is
+synchronous on purpose: it measures the real per-pass cost even where
+`requestAnimationFrame` is throttled (a background tab).
+
+#### Numbers
+
+Machine: **Intel Core i7-1355U (10C/12T), 16 GB, Windows 11 + Docker Desktop
+28.4 (WSL2, 12 vCPU / 8 GB to the VM)**. Backend: 4 `uvicorn` workers. Slide:
+the 1.5-gigapixel synthetic fixture (46000×32914, 31 106 tiles). Tiles reached
+through nginx. `k6` in a container on the compose network.
+
+**Ingest** (`vips-dzsave`, `access="sequential"`):
+
+| Input | Pixels | Tiles | Wall time | Peak RSS |
+|---|---:|---:|---:|---:|
+| `small-fixture` | 8 000 × 6 000 (48 MP) | 1 033 | 1.1 s | 186 MB |
+| `mid-fixture` | 24 000 × 18 000 (432 MP) | 8 958 | 17.1 s | 306 MB |
+| `CMU-1-synthetic` | 46 000 × 32 914 (1.5 GP) | 31 106 | 31.0 s | 326 MB |
+
+Wall time tracks tile count roughly linearly. Peak RSS grows from 186 → 326 MB
+across a **32× jump in pixels** — sub-linear and well under the 1 GB bar; what
+little it moves is libvips' working buffers scaling with image *width*, not a
+full decode (SPEC.md success criterion 1). `runserver` → `gunicorn` did not
+change ingest, which runs in the Celery worker.
+
+**Warm tile latency** — one client, sequential single requests, HTTP/1.1:
+
+| `impl` | p50 | p95 | p99 | max | throughput |
+|---|---:|---:|---:|---:|---:|
+| `naive` | 19.4 ms | 29.4 ms | 35.2 ms | 53.5 ms | 51 tiles/s |
+| `cached` | 6.4 ms | 9.9 ms | 12.1 ms | 67.3 ms | 149 tiles/s |
+| `xaccel` | 4.8 ms | 8.2 ms | 10.5 ms | 57.2 ms | 195 tiles/s |
+
+Dropping the per-tile Postgres round trip is ~3× on its own; handing the bytes
+to nginx shaves the rest and roughly doubles single-client throughput. All three
+clear the SPEC's p95 &lt; 50 ms warm target; `naive` only just.
+
+**Under load** — VUs ramping 1 → 30, each fetching a 40-tile viewport then
+pausing 0.5–1.2 s, ~110 s run:
+
+| `impl` | proto | p50 | p95 | p99 | max | throughput | tiles served |
+|---|---|---:|---:|---:|---:|---:|---:|
+| `naive` | HTTP/1.1 | 522 ms | 865 ms | 931 ms | 1137 ms | 164 tiles/s | 17 604 |
+| `cached` | HTTP/1.1 | 208 ms | 474 ms | 549 ms | 911 ms | 290 tiles/s | 30 438 |
+| `xaccel` | HTTP/1.1 | 166 ms | 416 ms | 491 ms | 637 ms | 323 tiles/s | 34 055 |
+| `cached` | HTTP/2 | 208 ms | 470 ms | 546 ms | 975 ms | 283 tiles/s | 29 832 |
+| `xaccel` | HTTP/2 | 166 ms | 422 ms | 519 ms | 681 ms | 320 tiles/s | 33 670 |
+
+At this offered load the four `uvicorn` workers are the bottleneck, so the
+percentiles are queueing time, not serving time — but `xaccel` still moves ~2×
+the tiles of `naive` and holds the tightest tail (max 0.6 s vs 1.1 s) because it
+frees the worker fastest. **HTTP/2 vs HTTP/1.1 is a wash in `k6`** — `k6` already
+pools HTTP/1.1 connections, so the six-connection limit never bites it; that
+limit is a *browser* constraint, and HTTP/2's win shows there (tiles during a
+fast zoom arrive in one multiplexed stream instead of six-at-a-time waves)
+rather than in this test. The load test confirms HTTP/2 is not a regression.
+
+**Render loop** — `window.__renderProbe(600)`, a zoom sweep from overview to
+full resolution and back, ~56 visible tiles per pass (p95 126), fallback-heavy
+(cold-ish cache):
+
+| Phase | p50 | p95 | p99 | max |
+|---|---:|---:|---:|---:|
+| visible-set (level select + tile grid) | 0.0 ms | 0.2 ms | 0.5 ms | 2.6 ms |
+| clear (`setTransform` + `clearRect`) | 0.0 ms | 0.1 ms | 0.2 ms | 0.4 ms |
+| pass 1 — ancestor fallback blits | 0.2 ms | 1.0 ms | 1.6 ms | 3.1 ms |
+| pass 2 — sharp target tiles | 0.1 ms | 0.6 ms | 0.8 ms | 1.4 ms |
+| cache retain bookkeeping | 0.1 ms | 0.7 ms | 1.8 ms | 9.9 ms |
+| **total per pass** | **0.6 ms** | **2.2 ms** | **3.5 ms** | **10.9 ms** |
+
+A render pass costs ~0.6 ms typical and never crossed 11 ms in 600 passes —
+comfortably inside the 16.7 ms frame budget at 60 fps. The heaviest piece is
+pass 1, the progressive-fallback blitting, which does the most `drawImage` work;
+the sharp path alone is a third of that. **The render loop is not the
+bottleneck** — tile arrival is, which is why Phase 6's effort went into the
+serving path.
+
+**Phase 6 is done when** there is a table of real numbers. There is, above:
+ingest time and peak RSS by input size; warm and under-load tile latency
+(p50/p95/p99) across all three implementations and both protocols; and the
+render-loop frame-time breakdown — all from the machine named above.
+
 ### Services
 
 | Service | Port | Role |
 |---|---|---|
-| `nginx` | 8080 | Reverse proxy: `/api/` → Django, everything else → Vite. Serves tiles from disk via `X-Accel-Redirect` (Phase 6). |
-| `web` | 8000 | Django + DRF (dev server). |
+| `nginx` | 8080 (HTTP), 8443 (HTTPS/HTTP2) | Reverse proxy: `/api/` → Django, everything else → Vite. Serves tiles from disk via `X-Accel-Redirect` (the `xaccel` impl). Self-signed dev cert. |
+| `web` | 8000 | Django + DRF under `gunicorn` + `uvicorn` workers (`config.asgi` → HTTP **and** the status WebSocket). |
 | `worker` | — | Celery worker, queues `default` + `ingest`. |
-| `frontend` | 5173 | Vite dev server. |
+| `nginx-certs` | — | One-shot: generates the self-signed dev cert into a volume. |
+| `frontend` | 5173 | Vite dev server (proxies `/api` and `/ws` through nginx). |
 | `postgres` | 5433 → 5432 | Database. Non-standard host port to avoid colliding with a local Postgres. |
-| `redis` | 6380 → 6379 | Celery broker + Django cache + Channels layer. Non-standard host port. |
+| `redis` | 6380 → 6379 | Celery broker + Django cache + Channels layer + the tile-metadata cache. Non-standard host port. |
 | `minio` | 9000 / 9001 | S3-compatible object storage (used when `STORAGE_BACKEND=s3`). |
+| `k6` | — | Load generator for the tile benchmark. Not started by `up` (profile `loadtest`). |
 
 ---
 
@@ -434,4 +567,61 @@ round-trip every edit before showing it.
 drawing without touching the tile canvas; optimistic UI keeps drawing responsive
 at 60 Hz; and the tools are simple enough (5 shapes, vertex/body drag) that a
 library would be more integration risk than code saved.
+
+### D22 — All three tile-serving implementations kept, switchable per request
+
+**Decided:** `core/tileserve.py` holds `naive`, `cached`, and `xaccel` side by
+side. `settings.TILE_SERVING` (default `xaccel`) picks the one the canonical
+endpoint uses; `?impl=` overrides it per request.
+**Alternatives:** delete `naive` once `xaccel` works; a settings flag only, with
+a restart between benchmark runs.
+**Why:** SPEC.md 5.3 asks for all three to be *benchmarked*, and "it only counts
+if you measured it". Keeping them switchable at request granularity means one
+`k6` run hits each against an identical warm stack — the comparison is apples to
+apples, and the naive baseline stays runnable so the numbers keep their meaning.
+The `?impl=` query is inert in normal use (the viewer never sends it).
+
+### D23 — `gunicorn` + `uvicorn` workers, not `runserver`
+
+**Decided:** the `web` container runs `gunicorn config.asgi:application -k
+uvicorn.workers.UvicornWorker -w 4 --reload` via `backend/entrypoint.sh`.
+**Alternatives:** keep `django runserver`; `daphne` (already installed);
+`uvicorn --workers` directly.
+**Why:** `runserver` is single-process and explicitly dev-only — under the
+Phase 6 load ramp it serialises requests and the three implementations become
+indistinguishable, so the benchmark would measure the toy server, not the
+design. `gunicorn` as a process manager gives real worker concurrency plus
+`--reload` for the edit loop; `uvicorn` workers serve one ASGI app for both the
+HTTP tiles and the Channels status WebSocket (so `daphne` as a separate server
+is no longer needed). `uvicorn --workers` alone can't co-exist with `--reload`.
+
+### D24 — HTTP/2 over TLS on nginx, self-signed dev cert in a volume
+
+**Decided:** nginx listens on `:443` with `http2 on;` alongside plain `:80`; a
+one-shot `nginx-certs` container (`alpine/openssl`) writes a self-signed cert
+into a named volume that nginx mounts read-only.
+**Alternatives:** HTTP/1.1 only; `h2c` (cleartext HTTP/2, which browsers refuse);
+commit a cert into the repo; `mkcert`.
+**Why:** SPEC.md 6.6/9 — HTTP/1.1 caps a browser at six connections per origin,
+so during a fast zoom tiles land in visible six-at-a-time waves. HTTP/2
+multiplexes them onto one connection. Browsers only negotiate HTTP/2 over TLS,
+hence the cert; generating it at first run keeps it out of git and per-machine.
+A real deployment terminates TLS at a load balancer and this block goes away.
+
+### D25 — Render profiling is a synchronous in-viewer probe
+
+**Decided:** `renderTiles` returns sub-phase timings; a ring buffer
+(`viewer/profile.ts`) collects them, and `window.__renderProbe(n)` runs `n`
+render passes synchronously across a scripted zoom sweep and returns the
+percentile breakdown.
+**Alternatives:** a Chrome DevTools performance trace; sampling the live rAF
+loop; `performance.mark`/`measure` + the User Timing panel.
+**Why:** the live loop only tells you frame time when the tab is foregrounded —
+a backgrounded or automated tab has `requestAnimationFrame` paused and timers
+throttled, so a scripted measurement of the real loop stalls. Driving
+`renderTiles` directly and synchronously measures the thing that matters — the
+cost of one render pass and where it goes — independent of what schedules it.
+The 16.7 ms/60 fps budget is then a separate, simple comparison. A DevTools
+trace is still the tool for a one-off deep look and is noted in the run
+instructions.
 

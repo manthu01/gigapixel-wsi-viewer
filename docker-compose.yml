@@ -60,9 +60,7 @@ services:
 
   web:
     build: ./backend
-    command: >
-      sh -c "python manage.py migrate --noinput &&
-             python manage.py runserver 0.0.0.0:8000"
+    command: ["sh", "./entrypoint.sh"]
     environment:
       DJANGO_SECRET_KEY: ${DJANGO_SECRET_KEY:-dev-insecure-change-me}
       DJANGO_DEBUG: ${DJANGO_DEBUG:-1}
@@ -78,6 +76,7 @@ services:
       MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-minioadmin}
       MINIO_BUCKET: ${MINIO_BUCKET:-slides}
       STORAGE_BACKEND: ${STORAGE_BACKEND:-filesystem}
+      TILE_SERVING: ${TILE_SERVING:-xaccel}
       TILE_ROOT: /data/slides
       UPLOAD_ROOT: /data/uploads
     volumes:
@@ -125,24 +124,58 @@ services:
 
   frontend:
     build: ./frontend
+    # Proxy through nginx (not straight to web:8000) so the app exercises the
+    # same path as production — including the X-Accel-Redirect tile offload,
+    # which only works with nginx in front.
     environment:
-      VITE_PROXY_TARGET: http://web:8000
+      VITE_PROXY_TARGET: http://nginx:80
     volumes:
       - ./frontend:/app
       - frontend_node_modules:/app/node_modules
     ports:
       - "5173:5173"
 
+  # One-shot: generate a self-signed dev cert into the shared volume so nginx
+  # can offer TLS + HTTP/2. Dev only.
+  nginx-certs:
+    image: alpine/openssl:latest
+    volumes:
+      - nginx_certs:/certs
+    entrypoint:
+      - /bin/sh
+      - -c
+      - >
+        test -f /certs/dev.pem ||
+        openssl req -x509 -newkey rsa:2048 -nodes -days 3650
+        -keyout /certs/dev.key -out /certs/dev.pem
+        -subj '/CN=localhost' -addext 'subjectAltName=DNS:localhost,DNS:nginx'
+
   nginx:
     image: nginx:1.27-alpine
     volumes:
       - ./nginx/nginx.conf:/etc/nginx/nginx.conf:ro
       - slide_data:/data/slides:ro
+      - nginx_certs:/etc/nginx/certs:ro
     depends_on:
-      - web
-      - frontend
+      web:
+        condition: service_started
+      frontend:
+        condition: service_started
+      nginx-certs:
+        condition: service_completed_successfully
     ports:
       - "8080:80"
+      - "8443:443"
+
+  # Load generator for the Phase 6 tile benchmark. Not started by `up`.
+  #   docker compose run --rm -e SLIDE_ID=<id> -e IMPL=cached k6 run /scripts/tiles.js
+  k6:
+    image: grafana/k6:latest
+    profiles: ["loadtest"]
+    volumes:
+      - ./loadtest:/scripts
+    environment:
+      BASE_URL: ${BASE_URL:-http://nginx}
 
 volumes:
   postgres_data:
@@ -150,3 +183,4 @@ volumes:
   slide_data:
   upload_data:
   frontend_node_modules:
+  nginx_certs:
