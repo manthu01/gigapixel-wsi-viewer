@@ -4,8 +4,68 @@ A Django + React system that ingests multi-gigabyte pathology slides, converts
 them into a Deep Zoom tile pyramid, serves tiles over a REST API, and renders
 them in a custom canvas-based deep-zoom viewer with polygon annotations.
 
+![The custom viewer: deep-zoom from slide overview to full resolution and back, with the live pyramid inspector (right) and minimap (left) tracking every tile fetch](docs/demo.gif)
+
+<sub>Recorded against a synthetic H&E-tinted fixture — see [Running it](#running-it). The pyramid inspector bar per level shows the active level, tiles cached, and tiles in flight; no frame goes blank during a zoom because missing tiles fall back to a scaled ancestor.</sub>
+
 See [`SPEC.md`](./SPEC.md) for the full design. This README tracks build status,
 decisions, and how to run it.
+
+---
+
+## The problem
+
+A whole-slide image is a microscope slide scanned at ~40×: roughly
+100,000 × 80,000 pixels, about 8 gigapixels, 24 GB uncompressed — and the browser
+that has to display it has a few hundred megabytes to work with. The resolution
+is the same one web maps use: precompute a pyramid of downsampled levels, cut
+each level into 256 px tiles, and fetch only the tiles visible in the current
+viewport at the current zoom. Every hard part of this project — building the
+pyramid without ever holding the whole image, serving a tile in single-digit
+milliseconds, and keeping the viewer at 60 fps with no blank frames during a
+zoom — follows from that one constraint.
+
+## Architecture
+
+Two paths through the same stack. The **ingestion path** is minutes long and
+runs off the request cycle; the **read path** runs per frame and never touches
+Postgres.
+
+```
+INGESTION PATH  (async, minutes — off the request cycle)
+
+   browser          Django API          Redis queue        Celery worker
+  ┌─────────┐  POST  ┌───────────┐  enqueue  ┌───────┐  pull  ┌────────────┐
+  │  drop   │───────▶│ /api/slides│─────────▶│ ingest│───────▶│  probe +   │
+  │  file   │  202 ◀─│  (pending) │          │  job  │        │  dzsave    │
+  └─────────┘        └───────────┘           └───────┘        └─────┬──────┘
+       ▲                                                           │ pyvips, streaming,
+       │  progress %          ┌──────────────────┐                 │ access="sequential"
+       └─────────────────────▶│ Django Channels  │◀── publish ─────┤
+          WS .../status/      │ (Redis layer)    │                 ▼
+                              └──────────────────┘        ┌────────────────┐
+                                                          │  DZI pyramid   │
+   Postgres ◀── Slide row (dims, mpp, tile_count) ────────│  /data/slides  │
+                                                          └────────────────┘
+
+READ PATH  (per frame — never touches Postgres)
+
+   canvas viewer                                    nginx           Django
+  ┌────────────┐                                  ┌───────┐      (gunicorn +
+  │ viewport   │  GET /api/slides/{id}/  ───────▶ │       │───▶   uvicorn)
+  │  in a ref  │      (once, to bootstrap)        │ :8080 │       │  validate,
+  │            │                                  │ :8443 │       │  Redis meta,
+  │ rAF loop   │  GET .../tiles/{l}/{c}_{r}.jpg   │ HTTP/2│◀──────┤  grid check
+  │ LRU cache  │ ───────────────────────────────▶ │       │   empty 200 +
+  │  (~600)    │                                  │       │   X-Accel-Redirect
+  └────────────┘  ◀───── tile bytes (sendfile) ───│intern.│───▶ /data/slides
+       ▲                                          └───────┘
+       └── GET /api/slides/{id}/annotations/?bbox=…  ──▶ Postgres (JSONB, level-0 coords)
+```
+
+The three tile-serving implementations (`naive` → `cached` → `xaccel`) all sit
+on the read path and are switchable per request; see
+[Performance](#performance-phase-6).
 
 ---
 
@@ -20,7 +80,7 @@ decisions, and how to run it.
 | 4 | Async ingestion + WebSocket progress | ✅ done |
 | 5 | Annotations | ✅ done |
 | 6 | Performance (3 tile-serving impls, benchmarks) | ✅ done |
-| 7 | Finish — README, decision log, demo GIF | ⬜ |
+| 7 | Finish — README, decision log, demo GIF, deployment notes | ✅ done |
 
 ---
 
@@ -50,17 +110,29 @@ renders that same table.
 ### Ingesting a slide (Phase 1)
 
 ```bash
-# Synthetic ~1.5 gigapixel fixture (no download needed), then ingest it:
-docker compose exec web python manage.py make_fixture --out /data/slides/fixture.tif
+# Synthetic fixture, no download needed. 46000×32914 ≈ 1.5 GP matches the
+# benchmark slide below; the default (60000×40000, 2.4 GP) also works.
+docker compose exec web python manage.py make_fixture \
+  --width 46000 --height 32914 --out /data/slides/fixture.tif
 docker compose exec web python manage.py ingest /data/slides/fixture.tif --name CMU-1-synthetic
+
+# The slide in the demo GIF: an H&E-tinted multi-octave field (structure at
+# every zoom). Slower to generate (~5 min at this size).
+docker compose exec web python manage.py make_fixture \
+  --stain he --width 32000 --height 24000 --out /data/slides/demo.tif
+docker compose exec web python manage.py ingest /data/slides/demo.tif --name demo-slide
 
 # Or a real WSI you've copied into the slide volume:
 docker compose exec web python manage.py ingest /data/slides/CMU-1.svs
 ```
 
-`make_fixture` defaults to 60000×40000; pass `--width/--height` to change it. The
-pyramid lands in `/data/slides/<slide-id>/` (`slide.dzi` + `slide_files/`), and
-the `Slide` row records dimensions, mpp, tile count, ingest time and peak RSS.
+`make_fixture` defaults to a plain 60000×40000 Worley field; pass
+`--width/--height`, or `--stain he` for the tissue-like palette. The pyramid
+lands in `/data/slides/<slide-id>/` (`slide.dzi` + `slide_files/`), and the
+`Slide` row records dimensions, mpp, tile count, ingest time and peak RSS.
+Ingesting the 1.5 GP fixture takes ~30 s on the machine in
+[Numbers](#numbers). Once it is `ready`, open http://localhost:8080 and click
+it.
 
 **Phase 1 is done when** `ingest` on a ≥1 gigapixel input writes the full tile
 pyramid to disk, `verify_pyramid` confirms every tile the geometry predicts
@@ -226,7 +298,9 @@ Render-loop profiling is a synchronous probe installed on the viewer while it is
 mounted — open a slide and run `await window.__renderProbe(600)` in the console
 for a sub-phase breakdown of 600 render passes across a zoom sweep. It is
 synchronous on purpose: it measures the real per-pass cost even where
-`requestAnimationFrame` is throttled (a background tab).
+`requestAnimationFrame` is throttled (a background tab). For a one-off deep look,
+a Chrome DevTools **Performance** recording of a manual zoom still gives the
+flame chart; the probe is what makes the number reproducible.
 
 #### Numbers
 
@@ -319,6 +393,71 @@ render-loop frame-time breakdown — all from the machine named above.
 | `redis` | 6380 → 6379 | Celery broker + Django cache + Channels layer + the tile-metadata cache. Non-standard host port. |
 | `minio` | 9000 / 9001 | S3-compatible object storage (used when `STORAGE_BACKEND=s3`). |
 | `k6` | — | Load generator for the tile benchmark. Not started by `up` (profile `loadtest`). |
+
+---
+
+## Deployment
+
+The compose file is dev-shaped on purpose — bind-mounted source, `--reload`,
+`DJANGO_DEBUG=1`, a self-signed cert, MinIO on default credentials. A real
+deployment changes:
+
+| Dev | Production |
+|---|---|
+| Vite dev server behind nginx | `vite build` once, nginx serves the static bundle directly — the `frontend` container goes away |
+| `nginx-certs` self-signed cert, `http2 on` in-container (D24) | TLS terminates at a load balancer / managed cert; the nginx `:443` block is deleted |
+| `gunicorn --reload`, `WEB_CONCURRENCY=4` | drop `--reload`; size workers to CPU cores; front it with a process supervisor |
+| `DJANGO_DEBUG=1`, dev secret, `ALLOWED_HOSTS` includes `web`/`nginx` | `DEBUG=0`, generated `DJANGO_SECRET_KEY`, `ALLOWED_HOSTS` locked to the real host |
+| Postgres + Redis as compose containers | managed Postgres and Redis (or at least persistent volumes + backups) |
+| `/data/slides` on a local Docker volume | a shared network volume (EFS/NFS) mounted into `web` + `worker` + `nginx`, **or** `STORAGE_BACKEND=s3` and the viewer hits presigned URLs — the storage interface already supports both (D4) |
+| one `worker` container, queues `default` + `ingest` | scale the `ingest` queue independently, one worker process per core (SPEC §5.4 bounded concurrency) |
+
+Nothing in the application code is dev-only; the changes above are all
+configuration and topology.
+
+---
+
+## What I would do next
+
+Three things, in rough order of value, with a real estimate against this
+codebase.
+
+### 1. Vector tiles for annotations at scale — ~3–4 days
+
+The viewer loads a slide's entire annotation list as GeoJSON and redraws every
+polygon on each overlay frame. That is fine for tens of shapes and falls over
+around a few thousand — the overlay pass starts missing the 16.7 ms budget and
+the initial `GET /annotations/` becomes multi-megabyte. Fix: serve annotations
+as their own tile pyramid (Mapbox Vector Tiles, or a simple clipped-GeoJSON
+grid), keyed by the same `(level, col, row)` as image tiles, invalidated on
+write. The `(slide, bbox_x0, bbox_x1)` index (D20) already supports the
+server-side viewport query; the new work is the per-level geometry
+simplification (Douglas–Peucker, ~1 day), the tiler + cache invalidation
+(~1 day), and the client decode/draw path sharing the existing tile loader
+(~1–2 days).
+
+### 2. WebGL renderer — ~1 week
+
+Canvas 2D cannot blend layers, and `drawImage` of ~60 tiles per frame is already
+the single largest render sub-phase (pass 1, ~1 ms p95 — see
+[Numbers](#numbers)). A WebGL2 renderer uploads each tile as a texture once and
+composites in a fragment shader, which makes an opacity-blended ML segmentation
+overlay — the actual target use case for pathology + AI — essentially free, and
+lifts the tile-count ceiling well past what the 2D context sustains. The
+`renderer.ts` seam is already the only place that calls canvas draw APIs, so the
+swap is contained: renderer replacement ~2 days, a texture-atlas LRU to bound
+GPU memory ~2 days, the multi-layer shader + opacity UI ~2 days.
+
+### 3. Pan-prediction cache warming — ~2 days
+
+The loader only fetches tiles once they are visible, plus a one-tile margin
+(SPEC §6.4). On a sustained fast pan the viewport outruns the margin and you see
+a brief blur-in at the leading edge. Fix: track viewport velocity over the last
+~200 ms, project a predicted viewport rect, and prefetch its tiles at a priority
+below the visible set; cancel them when direction changes (the loader is already
+`AbortController`-per-request). Velocity tracking + predicted rect is a few
+hours; the priority tiering and eviction tuning so speculation never evicts a
+visible tile is the rest.
 
 ---
 
