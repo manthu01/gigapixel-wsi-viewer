@@ -7,6 +7,7 @@ and answer a health check.
 from pathlib import Path
 
 import environ
+from django.core.exceptions import ImproperlyConfigured
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 
@@ -14,9 +15,23 @@ env = environ.Env(
     DJANGO_DEBUG=(bool, False),
 )
 
-SECRET_KEY = env("DJANGO_SECRET_KEY", default="dev-insecure-change-me")
+_DEV_SECRET = "dev-insecure-change-me"
+SECRET_KEY = env("DJANGO_SECRET_KEY", default=_DEV_SECRET)
 DEBUG = env("DJANGO_DEBUG")
+if not DEBUG and SECRET_KEY == _DEV_SECRET:
+    raise ImproperlyConfigured(
+        "DJANGO_SECRET_KEY must be set when DJANGO_DEBUG=0 — generate one with "
+        "python -c \"import secrets; print(secrets.token_urlsafe(50))\""
+    )
 ALLOWED_HOSTS = env.list("DJANGO_ALLOWED_HOSTS", default=["localhost", "127.0.0.1"])
+CSRF_TRUSTED_ORIGINS = env.list("DJANGO_CSRF_TRUSTED_ORIGINS", default=[])
+
+# Production sits behind Caddy (TLS) -> nginx -> gunicorn, so the request
+# Django sees is plain HTTP. Trust Caddy's X-Forwarded-Proto so is_secure()
+# is right (the demo cookie gets the Secure flag). Only safe because nothing
+# but the proxy chain can reach Django; off by default for local dev.
+if env.bool("DJANGO_BEHIND_TLS_PROXY", default=False):
+    SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
 
 INSTALLED_APPS = [
     "daphne",
@@ -108,6 +123,12 @@ REST_FRAMEWORK = {
     # Throttling keys on the client IP, so behind Caddy -> nginx this must be 2
     # or every visitor shares nginx's address. None = trust REMOTE_ADDR only.
     "NUM_PROXIES": env.int("DRF_NUM_PROXIES", default=None),
+    # The browsable API needs Django's static files, which production doesn't
+    # serve; JSON only there.
+    "DEFAULT_RENDERER_CLASSES": (
+        ["rest_framework.renderers.JSONRenderer"]
+        + (["rest_framework.renderers.BrowsableAPIRenderer"] if DEBUG else [])
+    ),
 }
 
 # --- Public demo (DEPLOY_DEMO_SPEC.md Phase 1) ---

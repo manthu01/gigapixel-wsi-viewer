@@ -1,0 +1,170 @@
+# Production / public-demo stack (DEPLOY_DEMO_SPEC.md Phase 2).
+# Runs on the shared VM behind Caddy (SHARED_VM_SETUP.md), which terminates TLS
+# for slides.<domain> and proxies to gigapixel-nginx:8080 over the external
+# `demo-proxy` network. Nothing in this file publishes a host port.
+#
+#   cp .env.prod.example .env.prod   # fill in; never commit it
+#   docker compose -f docker-compose.prod.yml --env-file .env.prod up -d --build
+#
+# Compared with docker-compose.yml (dev): no Vite container (nginx serves the
+# built bundle), no self-signed cert or :443, no MinIO (filesystem storage), no
+# source bind mounts or --reload, DEBUG off, DEMO_MODE on, every service
+# restarts on its own, and Postgres/Redis are reachable only inside the stack.
+
+name: gigapixel
+
+x-restart-and-logs: &ops
+  restart: unless-stopped
+  # Without a cap, json-file logs grow until the disk is full.
+  logging:
+    driver: json-file
+    options:
+      max-size: "10m"
+      max-file: "3"
+
+x-backend-env: &backend-env
+  DJANGO_SECRET_KEY: ${DJANGO_SECRET_KEY:?set DJANGO_SECRET_KEY in .env.prod}
+  DJANGO_DEBUG: "0"
+  # localhost is for the container's own healthcheck; the proxy sends the real Host.
+  DJANGO_ALLOWED_HOSTS: ${DEMO_HOST:?set DEMO_HOST in .env.prod},localhost
+  DJANGO_CSRF_TRUSTED_ORIGINS: https://${DEMO_HOST}
+  DJANGO_BEHIND_TLS_PROXY: "1"
+  POSTGRES_DB: ${POSTGRES_DB:-wsi}
+  POSTGRES_USER: ${POSTGRES_USER:-wsi}
+  POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env.prod}
+  POSTGRES_HOST: postgres
+  POSTGRES_PORT: 5432
+  REDIS_URL: redis://redis:6379/0
+  STORAGE_BACKEND: filesystem
+  TILE_SERVING: xaccel
+  TILE_ROOT: /data/slides
+  UPLOAD_ROOT: /data/uploads
+  DEMO_MODE: ${DEMO_MODE:-1}
+  DEMO_SOURCE_URL: ${DEMO_SOURCE_URL:-https://github.com/manthu01/gigapixel-wsi-viewer}
+  DEMO_ANNOTATION_CAP: ${DEMO_ANNOTATION_CAP:-50}
+  DEMO_ANNOTATION_TTL_HOURS: ${DEMO_ANNOTATION_TTL_HOURS:-24}
+  ANNOTATION_CREATE_RATE: ${ANNOTATION_CREATE_RATE:-30/min}
+  ANNOTATION_EDIT_RATE: ${ANNOTATION_EDIT_RATE:-120/min}
+  # Caddy -> nginx both sit in front of Django; the throttle needs the client
+  # IP from X-Forwarded-For, not nginx's address.
+  DRF_NUM_PROXIES: "2"
+
+services:
+  postgres:
+    <<: *ops
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-wsi}
+      POSTGRES_USER: ${POSTGRES_USER:-wsi}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env.prod}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-wsi} -d ${POSTGRES_DB:-wsi}"]
+      interval: 10s
+      timeout: 3s
+      retries: 10
+
+  redis:
+    <<: *ops
+    image: redis:7-alpine
+    # Cache, Celery broker and Channels layer. Snapshots to the volume so a
+    # restart doesn't lose queued ingest jobs.
+    command: ["redis-server", "--save", "60", "1", "--maxmemory-policy", "noeviction"]
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 10
+
+  web:
+    <<: *ops
+    build: ./backend
+    image: gigapixel-backend:prod
+    command: ["sh", "./entrypoint.sh"]
+    environment:
+      <<: *backend-env
+      # One worker per core (Oracle A1 = 4 OCPU).
+      WEB_CONCURRENCY: ${WEB_CONCURRENCY:-4}
+    volumes:
+      - slide_data:/data/slides
+      - upload_data:/data/uploads
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8000/api/health/"]
+      interval: 15s
+      timeout: 5s
+      retries: 8
+      start_period: 30s
+
+  worker:
+    <<: *ops
+    # Same Dockerfile as web (layers are shared, so it costs nothing). Not
+    # `image: gigapixel-backend:prod`: a fresh VM would try to pull that tag.
+    build: ./backend
+    command: celery -A config worker -l info -Q default,ingest --concurrency ${INGEST_CONCURRENCY:-2}
+    environment:
+      <<: *backend-env
+    volumes:
+      - slide_data:/data/slides
+      - upload_data:/data/uploads
+    depends_on:
+      web:
+        condition: service_healthy
+
+  # Public demo cleanup: delete visitor annotations past their TTL. Hourly
+  # rather than a host cron job, so it needs no VM setup and survives a
+  # reboot with the rest of the stack.
+  janitor:
+    <<: *ops
+    # Same Dockerfile as web (layers are shared, so it costs nothing). Not
+    # `image: gigapixel-backend:prod`: a fresh VM would try to pull that tag.
+    build: ./backend
+    command:
+      - sh
+      - -c
+      - while true; do python manage.py purge_demo_annotations; sleep 3600; done
+    environment:
+      <<: *backend-env
+    depends_on:
+      web:
+        condition: service_healthy
+
+  nginx:
+    <<: *ops
+    build:
+      context: .
+      dockerfile: nginx/Dockerfile
+    image: gigapixel-nginx:prod
+    # Fixed name: the shared Caddyfile proxies to gigapixel-nginx:8080.
+    container_name: gigapixel-nginx
+    volumes:
+      - slide_data:/data/slides:ro
+    networks:
+      - default
+      - demo-proxy
+    depends_on:
+      web:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8080/"]
+      interval: 15s
+      timeout: 3s
+      retries: 5
+
+volumes:
+  postgres_data:
+  redis_data:
+  slide_data:
+  upload_data:
+
+networks:
+  # Created once on the VM: docker network create demo-proxy
+  demo-proxy:
+    external: true

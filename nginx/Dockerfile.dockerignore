@@ -1,0 +1,8 @@
+# Build context for nginx/Dockerfile is the repo root; send only what it uses.
+*
+!frontend
+!nginx
+frontend/node_modules
+frontend/dist
+frontend/.vite
+frontend/*.tsbuildinfo
