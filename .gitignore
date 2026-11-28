@@ -36,3 +36,5 @@ frontend/.vite/
 .idea/
 .vscode/
 *.swp
+
+*.tsbuildinfo

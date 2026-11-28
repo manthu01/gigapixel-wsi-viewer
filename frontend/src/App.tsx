@@ -2,6 +2,8 @@ import { useEffect, useState } from "react";
 import { SlideList } from "./SlideList";
 import { SlideViewer } from "./viewer/SlideViewer";
 import { getSlide, type Slide } from "./api";
+import { useAppConfig } from "./config";
+import { DemoBanner } from "./DemoBanner";
 
 function slideIdFromHash(): string | null {
   return new URLSearchParams(window.location.hash.replace(/^#/, "")).get("slide");
@@ -9,6 +11,7 @@ function slideIdFromHash(): string | null {
 
 export function App() {
   const [open, setOpen] = useState<Slide | null>(null);
+  const config = useAppConfig();
 
   // Restore the open slide on a hard refresh (SPEC.md success criterion 5). The
   // viewport (x/y/z) is restored by SlideViewer from the same hash.
@@ -35,17 +38,23 @@ export function App() {
   };
 
   if (open) {
-    return <SlideViewer slide={open} onBack={closeSlide} />;
+    return <SlideViewer slide={open} onBack={closeSlide} config={config} />;
   }
 
+  const demo = config?.demoMode ?? false;
+
   return (
-    <main className="shell">
-      <h1>WSI Viewer</h1>
-      <p className="sub">
-        Upload a whole-slide image and watch it ingest, then click it to open
-        the deep-zoom viewer.
-      </p>
-      <SlideList onOpen={openSlide} />
-    </main>
+    <>
+      {config && <DemoBanner config={config} />}
+      <main className="shell">
+        <h1>WSI Viewer</h1>
+        <p className="sub">
+          {demo
+            ? "Click a slide to open the deep-zoom viewer. Draw annotations — yours are visible only to you and cleared after 24 hours."
+            : "Upload a whole-slide image and watch it ingest, then click it to open the deep-zoom viewer."}
+        </p>
+        {config && <SlideList onOpen={openSlide} config={config} />}
+      </main>
+    </>
   );
 }

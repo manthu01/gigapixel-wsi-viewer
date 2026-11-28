@@ -20,6 +20,8 @@ export interface Annotation {
   color: string;
   notes: string;
   bbox: [number, number, number, number];
+  /** false = this visitor may not change it (seeded shapes in the public demo). */
+  editable: boolean;
   created_at: string;
   updated_at: string;
 }

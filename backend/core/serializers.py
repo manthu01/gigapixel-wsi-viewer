@@ -2,6 +2,7 @@ from rest_framework import serializers
 
 from .geometry import GeometryError, validate_geometry
 from .ingest.backends import list_backends
+from .middleware import visitor_sid
 from .models import Annotation, Slide
 
 
@@ -77,6 +78,9 @@ class AnnotationSerializer(serializers.ModelSerializer):
     """Annotation geometry is always level-0 image pixels (SPEC.md 5.1)."""
 
     bbox = serializers.SerializerMethodField()
+    # False for annotations this visitor may not change: in DEMO_MODE, the
+    # seeded ones (another visitor's are never listed at all).
+    editable = serializers.SerializerMethodField()
 
     class Meta:
         model = Annotation
@@ -89,13 +93,21 @@ class AnnotationSerializer(serializers.ModelSerializer):
             "color",
             "notes",
             "bbox",
+            "editable",
             "created_at",
             "updated_at",
         ]
-        read_only_fields = ["id", "slide", "bbox", "created_at", "updated_at"]
+        read_only_fields = ["id", "slide", "bbox", "editable", "created_at", "updated_at"]
 
     def get_bbox(self, obj) -> list[float]:
         return [obj.bbox_x0, obj.bbox_y0, obj.bbox_x1, obj.bbox_y1]
+
+    def get_editable(self, obj) -> bool:
+        request = self.context.get("request")
+        sid = visitor_sid(request) if request is not None else None
+        if sid is None:
+            return True  # not demo mode
+        return obj.owner_sid == sid
 
     def validate(self, attrs):
         kind = attrs.get("kind") or getattr(self.instance, "kind", None)

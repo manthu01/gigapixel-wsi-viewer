@@ -77,6 +77,8 @@ services:
       MINIO_BUCKET: ${MINIO_BUCKET:-slides}
       STORAGE_BACKEND: ${STORAGE_BACKEND:-filesystem}
       TILE_SERVING: ${TILE_SERVING:-xaccel}
+      # Public-demo lockdown (DEPLOY_DEMO_SPEC.md). Off for local dev.
+      DEMO_MODE: ${DEMO_MODE:-0}
       TILE_ROOT: /data/slides
       UPLOAD_ROOT: /data/uploads
     volumes:

@@ -1,5 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { Slide } from "../api";
+import type { AppConfig } from "../config";
+import { DemoBanner } from "../DemoBanner";
 import {
   type CanvasSize,
   type SlideGeometry,
@@ -30,7 +32,15 @@ import { AnnotationToolbar } from "./annotations/AnnotationToolbar";
 const PINNED_LEVEL_MAX = 5;
 const CACHE_SIZE = 600;
 
-export function SlideViewer({ slide, onBack }: { slide: Slide; onBack: () => void }) {
+export function SlideViewer({
+  slide,
+  onBack,
+  config,
+}: {
+  slide: Slide;
+  onBack: () => void;
+  config: AppConfig | null;
+}) {
   const geo: SlideGeometry = useMemo(
     () => ({
       width: slide.width!,
@@ -360,6 +370,7 @@ export function SlideViewer({ slide, onBack }: { slide: Slide; onBack: () => voi
         <span className="mono">
           L{hud.activeLevel} · {hud.fracLevel.toFixed(2)} · {nativePct}% native
         </span>
+        {config && <DemoBanner config={config} compact />}
       </div>
 
       <AnnotationToolbar

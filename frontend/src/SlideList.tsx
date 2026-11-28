@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type DragEvent } from "react";
 import {
   deleteSlide,
   listSlides,
@@ -7,8 +7,18 @@ import {
   watchSlideStatus,
   type Slide,
 } from "./api";
+import type { AppConfig } from "./config";
 
-export function SlideList({ onOpen }: { onOpen: (s: Slide) => void }) {
+export function SlideList({
+  onOpen,
+  config,
+}: {
+  onOpen: (s: Slide) => void;
+  config: AppConfig;
+}) {
+  // Public demo: no upload zone, no drag-and-drop, no delete/retry buttons.
+  // The server refuses all three anyway (403); this just doesn't offer them.
+  const readOnly = config.demoMode;
   const [slides, setSlides] = useState<Slide[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [uploads, setUploads] = useState<Record<string, number>>({}); // name -> frac
@@ -63,32 +73,39 @@ export function SlideList({ onOpen }: { onOpen: (s: Slide) => void }) {
 
   const fileInput = useRef<HTMLInputElement>(null);
 
+  const dropHandlers = readOnly
+    ? {}
+    : {
+        onDragOver: (e: DragEvent) => {
+          e.preventDefault();
+          setDragOver(true);
+        },
+        onDragLeave: () => setDragOver(false),
+        onDrop: (e: DragEvent) => {
+          e.preventDefault();
+          setDragOver(false);
+          if (e.dataTransfer.files.length) handleFiles(e.dataTransfer.files);
+        },
+      };
+
   return (
-    <div
-      className={`slide-list${dragOver ? " drag-over" : ""}`}
-      onDragOver={(e) => {
-        e.preventDefault();
-        setDragOver(true);
-      }}
-      onDragLeave={() => setDragOver(false)}
-      onDrop={(e) => {
-        e.preventDefault();
-        setDragOver(false);
-        if (e.dataTransfer.files.length) handleFiles(e.dataTransfer.files);
-      }}
-    >
-      <div className="uploader">
-        <button onClick={() => fileInput.current?.click()}>Upload slide</button>
-        <span className="sub">or drop a .svs / .tif / .ndpi file anywhere here</span>
-        <input
-          ref={fileInput}
-          type="file"
-          hidden
-          multiple
-          accept=".svs,.tif,.tiff,.ndpi,.mrxs,.scn,.vms"
-          onChange={(e) => e.target.files && handleFiles(e.target.files)}
-        />
-      </div>
+    <div className={`slide-list${dragOver ? " drag-over" : ""}`} {...dropHandlers}>
+      {readOnly ? (
+        <p className="uploads-disabled mono">{config.uploadsDisabledMessage}</p>
+      ) : (
+        <div className="uploader">
+          <button onClick={() => fileInput.current?.click()}>Upload slide</button>
+          <span className="sub">or drop a .svs / .tif / .ndpi file anywhere here</span>
+          <input
+            ref={fileInput}
+            type="file"
+            hidden
+            multiple
+            accept=".svs,.tif,.tiff,.ndpi,.mrxs,.scn,.vms"
+            onChange={(e) => e.target.files && handleFiles(e.target.files)}
+          />
+        </div>
+      )}
 
       {Object.entries(uploads).map(([key, frac]) => (
         <div key={key} className="upload-row">
@@ -103,7 +120,11 @@ export function SlideList({ onOpen }: { onOpen: (s: Slide) => void }) {
       {slides && slides.length === 0 && Object.keys(uploads).length === 0 && (
         <div className="empty">
           <h2>No slides yet</h2>
-          <p className="sub">Upload one above, or from the backend container.</p>
+          <p className="sub">
+            {readOnly
+              ? "The demo slides haven't been ingested yet."
+              : "Upload one above, or from the backend container."}
+          </p>
         </div>
       )}
 
@@ -113,6 +134,7 @@ export function SlideList({ onOpen }: { onOpen: (s: Slide) => void }) {
             <SlideCard
               key={s.id}
               slide={s}
+              readOnly={readOnly}
               onOpen={onOpen}
               onChange={upsert}
               onRemove={(id) =>
@@ -128,11 +150,13 @@ export function SlideList({ onOpen }: { onOpen: (s: Slide) => void }) {
 
 function SlideCard({
   slide: s,
+  readOnly,
   onOpen,
   onChange,
   onRemove,
 }: {
   slide: Slide;
+  readOnly: boolean;
   onOpen: (s: Slide) => void;
   onChange: (s: Slide) => void;
   onRemove: (id: string) => void;
@@ -174,6 +198,7 @@ function SlideCard({
         {s.status === "failed" && (
           <>
             <span className="bad mono">{s.error}</span>
+            {!readOnly && (
             <div className="card-actions">
               <button onClick={() => retrySlide(s.id).then(onChange)}>Retry</button>
               <button
@@ -183,9 +208,10 @@ function SlideCard({
                 Delete
               </button>
             </div>
+            )}
           </>
         )}
-        {s.status === "ready" && (
+        {s.status === "ready" && !readOnly && (
           <div className="card-actions">
             <button
               className="danger"

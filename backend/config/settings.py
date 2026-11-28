@@ -32,6 +32,7 @@ MIDDLEWARE = [
     "corsheaders.middleware.CorsMiddleware",
     "django.middleware.security.SecurityMiddleware",
     "django.middleware.common.CommonMiddleware",
+    "core.middleware.VisitorSessionMiddleware",
 ]
 
 ROOT_URLCONF = "config.urls"
@@ -103,7 +104,29 @@ REST_FRAMEWORK = {
     "DEFAULT_PERMISSION_CLASSES": ["rest_framework.permissions.AllowAny"],
     "DEFAULT_PAGINATION_CLASS": "rest_framework.pagination.PageNumberPagination",
     "PAGE_SIZE": 25,
+    # How many reverse proxies append to X-Forwarded-For in front of Django.
+    # Throttling keys on the client IP, so behind Caddy -> nginx this must be 2
+    # or every visitor shares nginx's address. None = trust REMOTE_ADDR only.
+    "NUM_PROXIES": env.int("DRF_NUM_PROXIES", default=None),
 }
+
+# --- Public demo (DEPLOY_DEMO_SPEC.md Phase 1) ---
+# Off by default: local runs keep uploads, deletes and shared annotations.
+# On: uploads/slide deletes/retries are refused, annotations are scoped to an
+# anonymous per-visitor cookie, capped, and the write endpoints are throttled.
+DEMO_MODE = env.bool("DEMO_MODE", default=False)
+DEMO_SOURCE_URL = env(
+    "DEMO_SOURCE_URL", default="https://github.com/manthu01/gigapixel-wsi-viewer"
+)
+DEMO_SID_COOKIE = "wsi_sid"
+DEMO_SID_MAX_AGE = 30 * 24 * 3600
+DEMO_ANNOTATION_CAP = env.int("DEMO_ANNOTATION_CAP", default=50)
+DEMO_ANNOTATION_TTL_HOURS = env.int("DEMO_ANNOTATION_TTL_HOURS", default=24)
+# Per client IP, demo mode only. Creates are the abuse vector; edits get more
+# headroom because dragging a vertex or recolouring a shape is one PATCH each.
+# Tiles are deliberately NOT throttled — one zoom gesture fetches hundreds.
+ANNOTATION_CREATE_RATE = env("ANNOTATION_CREATE_RATE", default="30/min")
+ANNOTATION_EDIT_RATE = env("ANNOTATION_EDIT_RATE", default="120/min")
 
 CORS_ALLOW_ALL_ORIGINS = DEBUG
 

@@ -8,6 +8,7 @@ router.register("slides", views.SlideViewSet, basename="slide")
 
 urlpatterns = [
     path("health/", views.health, name="health"),
+    path("config/", views.app_config, name="app-config"),
     # Binary endpoints — listed before the router so the tile/thumbnail/dzi
     # paths are matched ahead of the generic slides/<pk>/ detail route.
     path("slides/<uuid:slide_id>/slide.dzi", views.slide_dzi, name="slide-dzi"),

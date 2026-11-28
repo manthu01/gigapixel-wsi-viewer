@@ -13,14 +13,17 @@ from pathlib import Path
 from django.conf import settings
 from django.core.cache import cache
 from django.db import connection
+from django.db.models import Q
 from django.http import FileResponse, HttpResponse
 from rest_framework import generics, mixins, status, viewsets
 from rest_framework.decorators import action, api_view
-from rest_framework.exceptions import NotFound
+from rest_framework.exceptions import NotFound, PermissionDenied
+from rest_framework.permissions import SAFE_METHODS, BasePermission
 from rest_framework.parsers import FormParser, MultiPartParser
 from rest_framework.response import Response
 
 from .ingest.thumbnail import STORED_MAX_DIM, resize_jpeg
+from .middleware import visitor_sid
 from .models import Annotation, Slide
 from .serializers import (
     AnnotationSerializer,
@@ -29,7 +32,14 @@ from .serializers import (
 )
 from .storage import get_storage
 from .tasks import ingest_slide
+from .throttles import AnnotationCreateThrottle, AnnotationEditThrottle
 from . import tileserve
+
+DEMO_UPLOADS_DISABLED = (
+    "Uploads are disabled in the public demo — run locally to ingest your own slides"
+)
+DEMO_SLIDES_READ_ONLY = "Demo slides can't be deleted or re-ingested in the public demo"
+DEMO_ANNOTATION_READ_ONLY = "Seeded annotations are read-only in the public demo"
 
 
 # --------------------------------------------------------------------------
@@ -91,6 +101,25 @@ def health(request):
     return Response(body, status=200 if healthy else 503)
 
 
+@api_view(["GET"])
+def app_config(request):
+    """GET /api/config/ — what the frontend needs to know before rendering.
+
+    In DEMO_MODE this also issues the visitor's ``wsi_sid`` cookie, so it is in
+    place before the first annotation write.
+    """
+    visitor_sid(request)
+    demo = settings.DEMO_MODE
+    return Response(
+        {
+            "demoMode": demo,
+            "sourceUrl": settings.DEMO_SOURCE_URL,
+            "annotationCap": settings.DEMO_ANNOTATION_CAP if demo else None,
+            "uploadsDisabledMessage": DEMO_UPLOADS_DISABLED if demo else None,
+        }
+    )
+
+
 # --------------------------------------------------------------------------
 # Slides
 # --------------------------------------------------------------------------
@@ -109,6 +138,10 @@ class SlideViewSet(
         created, and ingestion is dispatched to the Celery `ingest` queue.
         Returns 202 with the slide; progress arrives over the status WebSocket.
         """
+        # Checked before request.data is touched, so a refused upload body is
+        # never parsed or written anywhere.
+        if settings.DEMO_MODE:
+            raise PermissionDenied(DEMO_UPLOADS_DISABLED)
         form = SlideUploadSerializer(data=request.data)
         form.is_valid(raise_exception=True)
         upload = form.validated_data["file"]
@@ -151,6 +184,8 @@ class SlideViewSet(
     @action(detail=True, methods=["post"])
     def retry(self, request, *args, **kwargs):
         """POST /api/slides/{id}/retry/ — re-dispatch a failed ingest."""
+        if settings.DEMO_MODE:
+            raise PermissionDenied(DEMO_SLIDES_READ_ONLY)
         slide = self.get_object()
         if slide.status == Slide.Status.PROCESSING:
             return Response(
@@ -159,6 +194,11 @@ class SlideViewSet(
         self._reingest(slide)
         slide.refresh_from_db()
         return Response(SlideSerializer(slide).data, status=status.HTTP_202_ACCEPTED)
+
+    def destroy(self, request, *args, **kwargs):
+        if settings.DEMO_MODE:
+            raise PermissionDenied(DEMO_SLIDES_READ_ONLY)
+        return super().destroy(request, *args, **kwargs)
 
     def perform_destroy(self, instance: Slide) -> None:
         # Drop the pyramid and the original upload from disk with the row.
@@ -248,8 +288,31 @@ def thumbnail(request, slide_id):
 # --------------------------------------------------------------------------
 # Annotations (SPEC.md 5.2) — geometry is always level-0 image coordinates
 # --------------------------------------------------------------------------
+def _visible_annotations(request):
+    """Every annotation outside DEMO_MODE; in it, the seeded ones (no owner)
+    plus the requesting visitor's own."""
+    qs = Annotation.objects.all()
+    sid = visitor_sid(request)
+    if sid is not None:
+        qs = qs.filter(Q(owner_sid__isnull=True) | Q(owner_sid=sid))
+    return qs
+
+
+class OwnsAnnotationInDemo(BasePermission):
+    """DEMO_MODE: a visitor may change only the annotations they drew."""
+
+    message = DEMO_ANNOTATION_READ_ONLY
+
+    def has_object_permission(self, request, view, obj):
+        if request.method in SAFE_METHODS:
+            return True
+        sid = visitor_sid(request)
+        return sid is None or obj.owner_sid == sid
+
+
 class SlideAnnotationsView(generics.ListCreateAPIView):
     serializer_class = AnnotationSerializer
+    throttle_classes = [AnnotationCreateThrottle]
     # The viewer wants every annotation in view at once, not pages.
     pagination_class = None
 
@@ -260,7 +323,7 @@ class SlideAnnotationsView(generics.ListCreateAPIView):
         return slide
 
     def get_queryset(self):
-        qs = Annotation.objects.filter(slide_id=self.kwargs["slide_id"])
+        qs = _visible_annotations(self.request).filter(slide_id=self.kwargs["slide_id"])
         bbox = self.request.query_params.get("bbox")
         if bbox:
             try:
@@ -277,9 +340,23 @@ class SlideAnnotationsView(generics.ListCreateAPIView):
         return qs
 
     def perform_create(self, serializer):
-        serializer.save(slide=self._slide())
+        slide = self._slide()
+        sid = visitor_sid(self.request)
+        if sid is not None:
+            cap = settings.DEMO_ANNOTATION_CAP
+            if Annotation.objects.filter(owner_sid=sid).count() >= cap:
+                raise PermissionDenied(
+                    f"Annotation limit reached ({cap} per visitor in the public demo)"
+                    " — delete some, or run locally for unlimited annotations"
+                )
+        serializer.save(slide=slide, owner_sid=sid)
 
 
 class AnnotationDetailView(generics.RetrieveUpdateDestroyAPIView):
-    queryset = Annotation.objects.all()
     serializer_class = AnnotationSerializer
+    permission_classes = [OwnsAnnotationInDemo]
+    throttle_classes = [AnnotationEditThrottle]
+
+    def get_queryset(self):
+        # Another visitor's annotation is a 404, not a 403: don't confirm it exists.
+        return _visible_annotations(self.request)

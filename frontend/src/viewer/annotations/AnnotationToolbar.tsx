@@ -48,7 +48,15 @@ export function AnnotationToolbar({
         <span className="mono dim">{count} shapes</span>
       </div>
 
-      {selected && (
+      {selected && !selected.editable && (
+        <div className="annot-editor">
+          <span className="mono">{selected.label || selected.kind}</span>
+          <span className="mono dim">{areaText(selected, mppX, mppY)}</span>
+          <span className="mono dim">example · read-only</span>
+        </div>
+      )}
+
+      {selected && selected.editable && (
         <div className="annot-editor">
           <input
             className="annot-label"

@@ -103,6 +103,10 @@ class Annotation(models.Model):
     created_by = models.ForeignKey(
         settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL
     )
+    # Public demo only: the anonymous ``wsi_sid`` cookie of the visitor who drew
+    # it. NULL = seeded / not demo-scoped, visible to everyone and read-only in
+    # DEMO_MODE. ``purge_demo_annotations`` deletes old non-NULL rows.
+    owner_sid = models.CharField(max_length=64, null=True, blank=True, db_index=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 

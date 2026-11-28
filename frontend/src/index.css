@@ -545,3 +545,31 @@ h1 {
   background: rgba(34, 211, 238, 0.12);
   pointer-events: none;
 }
+
+/* --- public demo (DEMO_MODE) --- */
+.demo-banner {
+  padding: 8px 16px;
+  text-align: center;
+  font-size: 13px;
+  color: var(--text);
+  background: var(--panel);
+  border-bottom: 1px solid var(--border);
+}
+
+.demo-banner a,
+.demo-pill a {
+  color: var(--accent);
+}
+
+.demo-pill {
+  padding: 2px 8px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  white-space: nowrap;
+}
+
+.uploads-disabled {
+  padding: 12px 14px;
+  border: 1px dashed var(--border);
+  border-radius: 6px;
+}
