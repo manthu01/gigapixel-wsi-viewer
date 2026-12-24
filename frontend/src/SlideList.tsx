@@ -8,6 +8,7 @@ import {
   type Slide,
 } from "./api";
 import type { AppConfig } from "./config";
+import { Credit } from "./Credit";
 
 export function SlideList({
   onOpen,
@@ -195,6 +196,7 @@ function SlideCard({
             ? `${s.width}×${s.height} · ${s.tile_count ?? "?"} tiles`
             : "—"}
         </span>
+        <Credit slide={s} />
         {s.status === "failed" && (
           <>
             <span className="bad mono">{s.error}</span>

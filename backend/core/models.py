@@ -38,6 +38,11 @@ class Slide(models.Model):
 
     backend = models.CharField(max_length=32, default="vips-dzsave")
 
+    # Credit for the source image, shown on the slide card and in the viewer
+    # (e.g. the OpenSlide test slide in the public demo). Blank = none needed.
+    attribution = models.CharField(max_length=255, blank=True)
+    attribution_url = models.URLField(blank=True)
+
     status = models.CharField(
         max_length=16, choices=Status.choices, default=Status.PENDING
     )

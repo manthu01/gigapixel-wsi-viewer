@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { Slide } from "../api";
 import type { AppConfig } from "../config";
 import { DemoBanner } from "../DemoBanner";
+import { Credit } from "../Credit";
 import {
   type CanvasSize,
   type SlideGeometry,
@@ -370,7 +371,6 @@ export function SlideViewer({
         <span className="mono">
           L{hud.activeLevel} · {hud.fracLevel.toFixed(2)} · {nativePct}% native
         </span>
-        {config && <DemoBanner config={config} compact />}
       </div>
 
       <AnnotationToolbar
@@ -388,6 +388,11 @@ export function SlideViewer({
 
       <div className="viewer-corner">
         <PyramidInspector data={hud} />
+      </div>
+
+      <div className="viewer-credits">
+        <Credit slide={slide} />
+        {config && <DemoBanner config={config} compact />}
       </div>
 
       <div className="viewer-bottom">

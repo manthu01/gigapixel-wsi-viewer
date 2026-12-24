@@ -23,6 +23,9 @@ export interface Slide {
   tileUrlTemplate: string;
   dziUrl: string;
   thumbnailUrl: string;
+  /** Credit for the source image; "" when none is needed. */
+  attribution: string;
+  attributionUrl: string;
 }
 
 interface Page<T> {

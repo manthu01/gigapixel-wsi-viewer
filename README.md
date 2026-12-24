@@ -82,6 +82,16 @@ on the read path and are switchable per request; see
 | 6 | Performance (3 tile-serving impls, benchmarks) | ✅ done |
 | 7 | Finish — README, decision log, demo GIF, deployment notes | ✅ done |
 
+**Public demo** ([`DEPLOY_DEMO_SPEC.md`](./DEPLOY_DEMO_SPEC.md)):
+
+| Phase | What | State |
+|---|---|---|
+| 1 | `DEMO_MODE` — uploads off, per-visitor annotations, write throttling | ✅ done |
+| 2 | `docker-compose.prod.yml` behind the shared Caddy proxy | ✅ done, verified locally (amd64 + arm64 image) |
+| 3 | Demo content — `setup_demo`, seeded examples, slide credits | ✅ done, verified locally (3 slides, 0.7 GiB, ~13 min) |
+| 4 | Performance on the live URL (k6, Lighthouse) | ⏳ needs the VM + domain |
+| 5 | README live-demo link | ⏳ once deployed |
+
 ---
 
 ## Running it
@@ -414,6 +424,66 @@ deployment changes:
 
 Nothing in the application code is dev-only; the changes above are all
 configuration and topology.
+
+### Public demo (`docker-compose.prod.yml`)
+
+The public demo is the production compose on a single VM behind Caddy
+([`DEPLOY_DEMO_SPEC.md`](./DEPLOY_DEMO_SPEC.md); the VM, DNS and Caddy setup
+are shared with other projects and live outside this repo). It implements the
+table above for one box:
+
+- **nginx** is its own image (`nginx/Dockerfile`): stage 1 runs `tsc && vite build`,
+  stage 2 is nginx with the bundle and `nginx/nginx.prod.conf`. One plain-HTTP
+  server on `:8080`, container `gigapixel-nginx` on the external `demo-proxy`
+  network; Caddy terminates TLS and HTTP/2. The `/internal/tiles/` X-Accel
+  location is unchanged, tiles keep `Cache-Control: public, max-age=31536000,
+  immutable` and carry `X-Tile-Served-By: nginx-xaccel`, so it's checkable from outside.
+- **Django** runs with `DEBUG=0` (it refuses to start on the dev secret), `ALLOWED_HOSTS`
+  and `CSRF_TRUSTED_ORIGINS` set to the demo host, `SECURE_PROXY_SSL_HEADER` trusting
+  Caddy's `X-Forwarded-Proto`, gunicorn without `--reload`, and JSON-only DRF renderers.
+- **No MinIO** (`STORAGE_BACKEND=filesystem`), **no published ports**: Postgres and
+  Redis are reachable only inside the stack. Every service has `restart: unless-stopped`
+  and capped json-file logs; `worker` has a Celery ping healthcheck.
+- A **`janitor`** service runs `purge_demo_annotations` hourly, so the VM needs no cron job.
+- The backend image builds and runs on `linux/arm64` (Oracle A1) unchanged: Debian
+  bookworm ships libvips 8.14 and openslide 3.4.1 for both architectures.
+
+```bash
+cp .env.prod.example .env.prod        # DEMO_HOST, DJANGO_SECRET_KEY, POSTGRES_PASSWORD
+docker network create demo-proxy      # once per VM, if the proxy hasn't made it
+docker compose -f docker-compose.prod.yml --env-file .env.prod up -d --build --wait
+
+# One-off: generate/download, ingest and seed the demo slides (safe to re-run).
+docker compose -f docker-compose.prod.yml --env-file .env.prod exec web python manage.py setup_demo
+```
+
+**`DEMO_MODE=1`** (on in the prod compose, off everywhere else):
+
+- `POST /api/slides/` returns **403** before the body is read; slide delete and retry are
+  refused too. The UI hides the upload zone and shows a "Public demo — uploads
+  disabled" banner. `GET /api/config/` tells the frontend which mode it's in.
+- **Annotations are per visitor.** An anonymous, HttpOnly `wsi_sid` cookie is stored on
+  each annotation (`owner_sid`). A visitor sees the seeded examples (no owner: read-only,
+  never purged) plus their own, and another visitor's annotation is a 404. Capped at 50
+  per visitor, and deleted 24 h after creation.
+- Annotation **writes are throttled per client IP** (30 creates/min, 120 edits/min; the
+  client IP comes from `X-Forwarded-For` with `DRF_NUM_PROXIES=2`). **Tiles are not
+  throttled**, because one zoom legitimately fetches hundreds.
+
+**`setup_demo`** reads `core/demo_content.py`: two generated fixtures (no licensing
+questions) and one real slide, downloaded and checked against its published SHA-256.
+Ingests go through the Celery worker like an upload, so anyone with the page open
+watches the progress over the WebSocket; `--sync` runs them in-process instead.
+`--only`, `--skip-download`, `--rebuild` and `--reseed` cover the reruns. It ends with
+a disk report (pyramid and source sizes, free space). A full local run took ~13 min
+(most of it generating the H&E fixture) and came to **0.7 GiB**: pyramids of 210 MiB
+(CMU-1), 52 MiB and 135 MiB, plus 320 MiB of sources, so disk is not a concern on the VM.
+
+**Slide credit.** The real demo slide is `CMU-1.svs` from the
+[OpenSlide test data](https://openslide.cs.cmu.edu/download/openslide-testdata/Aperio/)
+(Carnegie Mellon University), released under
+[CC0](https://creativecommons.org/publicdomain/zero/1.0/). CC0 doesn't require credit,
+but it's credited on the slide card and in the viewer anyway (`Slide.attribution`).
 
 ---
 
@@ -763,4 +833,36 @@ cost of one render pass and where it goes — independent of what schedules it.
 The 16.7 ms/60 fps budget is then a separate, simple comparison. A DevTools
 trace is still the tool for a one-off deep look and is noted in the run
 instructions.
+
+### D26 — Public-demo visitors are an anonymous cookie, not accounts
+
+**Decided:** in `DEMO_MODE`, a random 128-bit `wsi_sid` cookie partitions
+annotations; seeded ones have no owner. The cookie is issued lazily, only by
+views that need it.
+**Alternatives:** shared annotations for everyone; real sign-up; Django sessions.
+**Why:** shared annotations get vandalised, and sign-up is friction nobody
+clicking a portfolio link will tolerate. A session table adds a DB write per
+visitor for no benefit over a partition key. Issuing it lazily matters: tile
+responses are `public, immutable`, and one carrying `Set-Cookie` could be
+cached and replayed to another visitor, so tiles never ask for it.
+
+### D27 — In production, nginx is plain HTTP behind Caddy
+
+**Decided:** the shared Caddy proxy terminates TLS and HTTP/2; nginx listens on
+`:8080` with no `http2` and forwards Caddy's `X-Forwarded-Proto/-For`.
+**Alternatives:** keep D24's TLS + HTTP/2 inside nginx; cleartext h2c to nginx.
+**Why:** the browser-facing hop is where HTTP/2's multiplexing pays off (D24),
+and Caddy provides it with automatic certificates for every demo on the VM.
+Between Caddy and nginx it's a single local hop; h2c would only add a
+prior-knowledge requirement. nginx stays because X-Accel-Redirect tile serving
+(D22) needs it.
+
+### D28 — Demo cleanup runs as a compose service, not cron
+
+**Decided:** a `janitor` container loops `purge_demo_annotations` hourly.
+**Alternatives:** host crontab; Celery beat.
+**Why:** a host cron job is VM setup that isn't in the repo and is easy to
+forget on a rebuild. Celery beat is another process plus schedule state for a
+single job. The loop restarts with the stack, survives `reboot`, and an hourly
+pass over a 24 h TTL keeps nothing more than an hour too long.
 

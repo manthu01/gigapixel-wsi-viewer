@@ -33,6 +33,7 @@ class SlideSerializer(serializers.ModelSerializer):
     tileUrlTemplate = serializers.SerializerMethodField()
     dziUrl = serializers.SerializerMethodField()
     thumbnailUrl = serializers.SerializerMethodField()
+    attributionUrl = serializers.URLField(source="attribution_url", read_only=True)
 
     class Meta:
         model = Slide
@@ -59,6 +60,8 @@ class SlideSerializer(serializers.ModelSerializer):
             "tileUrlTemplate",
             "dziUrl",
             "thumbnailUrl",
+            "attribution",
+            "attributionUrl",
         ]
 
     def _base(self, obj) -> str:
