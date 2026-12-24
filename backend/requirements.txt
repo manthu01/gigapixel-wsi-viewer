@@ -7,6 +7,9 @@ django-cors-headers==4.6.0
 # Async ingestion
 celery==5.4.0
 redis==5.2.1
+# celery allows any kombu<6, and kombu>=5.6 refuses redis-py<6.1 at worker
+# start (VersionMismatch). Pinned so a fresh image build can't drift into that.
+kombu==5.4.2
 
 # Realtime (ingestion progress) — wired up in Phase 4, installed now so the
 # image is stable across phases.
