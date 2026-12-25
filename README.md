@@ -401,7 +401,7 @@ render-loop frame-time breakdown — all from the machine named above.
 | `frontend` | 5173 | Vite dev server (proxies `/api` and `/ws` through nginx). |
 | `postgres` | 5433 → 5432 | Database. Non-standard host port to avoid colliding with a local Postgres. |
 | `redis` | 6380 → 6379 | Celery broker + Django cache + Channels layer + the tile-metadata cache. Non-standard host port. |
-| `minio` | 9000 / 9001 | S3-compatible object storage (used when `STORAGE_BACKEND=s3`). |
+| `minio` | 9000 / 9001 | S3-compatible object storage, set up for a future S3 backend. Nothing uses it yet: only `STORAGE_BACKEND=filesystem` is implemented (D4). |
 | `k6` | — | Load generator for the tile benchmark. Not started by `up` (profile `loadtest`). |
 
 ---
@@ -419,11 +419,11 @@ deployment changes:
 | `gunicorn --reload`, `WEB_CONCURRENCY=4` | drop `--reload`; size workers to CPU cores; front it with a process supervisor |
 | `DJANGO_DEBUG=1`, dev secret, `ALLOWED_HOSTS` includes `web`/`nginx` | `DEBUG=0`, generated `DJANGO_SECRET_KEY`, `ALLOWED_HOSTS` locked to the real host |
 | Postgres + Redis as compose containers | managed Postgres and Redis (or at least persistent volumes + backups) |
-| `/data/slides` on a local Docker volume | a shared network volume (EFS/NFS) mounted into `web` + `worker` + `nginx`, **or** `STORAGE_BACKEND=s3` and the viewer hits presigned URLs — the storage interface already supports both (D4) |
+| `/data/slides` on a local Docker volume | a shared network volume (EFS/NFS) mounted into `web` + `worker` + `nginx`, **or** object storage with the viewer hitting presigned URLs, which needs an S3 backend that isn't written yet (D4) |
 | one `worker` container, queues `default` + `ingest` | scale the `ingest` queue independently, one worker process per core (SPEC §5.4 bounded concurrency) |
 
-Nothing in the application code is dev-only; the changes above are all
-configuration and topology.
+Nothing in the application code is dev-only; apart from the object storage option,
+the changes above are all configuration and topology.
 
 ### Public demo (`docker-compose.prod.yml`)
 
@@ -572,11 +572,14 @@ Phase 6 shows contention.
 
 **Decided:** `STORAGE_BACKEND=filesystem` writes the pyramid to a shared Docker
 volume (`slide_data` at `/data/slides`), mounted into `web`, `worker`, and
-`nginx`. `s3` (MinIO) is the alternative path.
+`nginx`. It is the only backend implemented; any other value raises
+`NotImplementedError`.
 **Alternatives:** MinIO-only everywhere; filesystem-only.
 **Why:** the filesystem path keeps `X-Accel-Redirect` + `sendfile` on the table
-for Phase 6 and makes local debugging a matter of `ls`. The S3 path proves the
-design survives object storage. Both sit behind one interface.
+for Phase 6 and makes local debugging a matter of `ls`. Ingestion goes through a
+small storage interface (`core/storage.py`), which is where an S3/MinIO backend
+would plug in. That backend is a follow-up: the tile-serving views would also
+need an object-storage path, such as presigned URLs.
 
 ### D5 — DZI level convention everywhere; convert only at the probe boundary
 
